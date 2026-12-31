@@ -307,7 +307,7 @@ async function main() {
   const dr2 = vm.runInContext("describeRule('-A INPUT -m conntrack --ctstate ESTABLISHED -j ACCEPT', 'INPUT')", ctx);
   ok(dr2.includes('连接状态 ESTABLISHED') && !dr2.includes('--ctstate'), 'describeRule 解析 -m conntrack --ctstate（去除重复不可达分支后仍生效）');
   const dr3 = vm.runInContext("describeRule('-P INPUT DROP', 'INPUT')", ctx);
-  ok(dr3.includes('链 INPUT 的默认策略') && dr3.includes('丢弃'), 'describeRule 处理 -P 默认策略');
+  ok(dr3 === '链 INPUT 的默认策略：默认丢弃（静默丢弃，不回复）（INPUT）', 'describeRule 处理 -P 默认策略（与后端一致）');
   // portStateInfo 去重后 UNCONN 仍返回中文说明。
   const ps = vm.runInContext("portStateInfo('UNCONN')", ctx);
   ok(ps[0] === '未连接' && ps[1].includes('UDP'), 'portStateInfo UNCONN 中文说明保留');

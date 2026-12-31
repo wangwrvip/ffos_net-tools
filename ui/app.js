@@ -157,7 +157,10 @@ function describeRule(rule, chain, policy) {
   // 规则语法：-A <链> [匹配条件...] -j <目标> [-g <跳转链>]
   const f = String(rule || '').split(/\s+/);
   if (f[0] !== '-A') {
-    if (f[0] === '-P' && f.length >= 3) return '链 ' + f[1] + ' 的默认策略：默认' + (f[2] === 'ACCEPT' ? '放行（允许）' : (f[2] === 'DROP' ? '丢弃（拒绝）' : f[2])) + '（' + f[1] + '）';
+    if (f[0] === '-P' && f.length >= 3) {
+      const pol = f[2] === 'ACCEPT' ? '放行（允许通过）' : (f[2] === 'DROP' ? '丢弃（静默丢弃，不回复）' : f[2]);
+      return '链 ' + f[1] + ' 的默认策略：默认' + pol + '（' + f[1] + '）';
+    }
     if (f[0] === '-N' && f.length >= 2) return '新建自定义链 ' + f[1];
     return rule || '';
   }
