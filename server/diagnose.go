@@ -601,8 +601,9 @@ var curlCodeRe = regexp.MustCompile(`HTTP\s+(\d{3})`)
 
 // truncateOutput 把超过 limit 字节的文本截断为「头部 + 标记 + 尾部」；未超限原样返回。
 // 头部占保留预算的 1/3、尾部占 2/3，便于保留命令末尾的统计/汇总行；按 UTF-8 字符边界切分，避免半个汉字。
-// 保证返回值字节数不超过 limit：在按 UTF-8 回退后若仍超出（尾部实际长度大于预算或头部回退为 0），
-// 收缩尾部起点/头部长度二次校正。limit <= 0 表示不限制；limit 小于等于截断标记长度时退化为头部截取。
+// 保证返回值字节数不超过 limit：尾部因 UTF-8 边界回退到字符首字节后可能略超预算，此时前移尾部起点
+// （丢弃尾部最前面的字符）直到不超过预算，再以剩余预算计算头部长度。limit <= 0 表示不限制；
+// limit 小于等于截断标记长度时退化为头部截取。
 func truncateOutput(s string, limit int) string {
 	if limit <= 0 || len(s) <= limit {
 		return s
@@ -612,42 +613,22 @@ func truncateOutput(s string, limit int) string {
 		return s[:cutUTF8(s, limit)]
 	}
 	keep := limit - len(marker)
-	// 尾部占保留预算的 2/3，并回退到 UTF-8 字符首字节，避免出现半个汉字；若回退导致尾部超过预算，
-	// 则逐步收缩尾部起点直到不超过预算（保证 head + marker + tail <= limit）。
+	// 尾部占保留预算的 2/3，并回退到 UTF-8 字符首字节，避免出现半个汉字。
 	tailBudget := keep * 2 / 3
 	tailStart := cutUTF8(s, len(s)-tailBudget)
-	for tailStart < len(s) && len(s)-tailStart > tailBudget {
-		// 回退到前一个 UTF-8 字符的首字节（跳过当前字符的续字节后继续前移）。
-		i := tailStart
-		for i > 0 && s[i-1]&0xC0 == 0x80 {
-			i--
+	// 回退可能使尾部超过预算：前移到下一个 UTF-8 字符首字节直到不超过预算。
+	for len(s)-tailStart > tailBudget && tailStart < len(s) {
+		tailStart++
+		for tailStart < len(s) && s[tailStart]&0xC0 == 0x80 { // 0x80..0xBF 为 UTF-8 续字节
+			tailStart++
 		}
-		if i == 0 {
-			break
-		}
-		tailStart = i - 1
-		for tailStart > 0 && s[tailStart]&0xC0 == 0x80 {
-			tailStart--
-		}
-		// 若前移后仍超预算，继续循环。
 	}
-	tailLen := len(s) - tailStart
-	headBudget := keep - tailLen
+	headBudget := keep - (len(s) - tailStart)
 	if headBudget < 0 {
 		headBudget = 0
 	}
 	head := s[:cutUTF8(s, headBudget)]
-	// 二次校正：head 因 UTF-8 回退变短则总长 <= limit；若因某种边界仍超出，从尾部起点再收缩。
-	res := head + marker + s[tailStart:]
-	for len(res) > limit && tailStart < len(s) {
-		tailStart++
-		// 保持尾部从 UTF-8 字符首字节开始（若当前字节是续字节则继续前移）。
-		for tailStart < len(s) && s[tailStart]&0xC0 == 0x80 {
-			tailStart++
-		}
-		res = head + marker + s[tailStart:]
-	}
-	return res
+	return head + marker + s[tailStart:]
 }
 
 // cutUTF8 返回不超过 n 且位于 UTF-8 字符首字节的切分位置（s 的字节下标）。

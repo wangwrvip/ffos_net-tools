@@ -505,6 +505,10 @@ func TestTruncateOutputBoundary(t *testing.T) {
 			if !utf8.ValidString(got) {
 				t.Fatalf("limit %d: invalid UTF-8", limit)
 			}
+			// 超过标记长度的 limit（>=50）时头部至少保留首字符，避免截断退化成只有尾部。
+			if limit > 50 && !strings.HasPrefix(got, string([]rune(s)[0])) {
+				t.Fatalf("limit %d: 头部丢失: %q", limit, got)
+			}
 			if limit >= 60 && !strings.HasSuffix(got, "TAIL-STATS") && strings.HasSuffix(s, "TAIL-STATS") {
 				t.Fatalf("limit %d: 尾部统计行丢失: %q", limit, got)
 			}
