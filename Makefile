@@ -27,9 +27,11 @@ build:
 	@rm -rf lib && mkdir -p lib
 	cp -RL "$(TOOLS_DIR)/lib/." lib/
 
-# 单元测试（Go 测试不依赖真实外部命令，解析/命令构造用桩覆盖）。
+# 单元测试：Go 测试不依赖真实外部命令（解析/命令构造用桩覆盖）；
+# 本机有 node 时追加前端自检 scripts/ui_check.js（零依赖 DOM 桩），无 node 时跳过并提示。
 test:
 	CGO_ENABLED=0 $(GO) test ./...
+	@if command -v node >/dev/null 2>&1; then node scripts/ui_check.js; else echo "未找到 node，跳过前端自检 scripts/ui_check.js"; fi
 
 pack: build
 	mkdir -p dist

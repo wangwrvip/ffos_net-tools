@@ -25,7 +25,7 @@ const TOOLS = [
   {id: 'traceroute', name: 'Traceroute', desc: '逐跳路径探测（基于 UDP/ICMP，需 root）', ifaceCap: '支持指定网口', fields: ['target', 'iface']},
   {id: 'tcping', name: 'TCP 端口探测', desc: 'TCP 连接测试（Go 标准库直连，可绑定网口源地址）', ifaceCap: '可绑定指定网口', fields: ['target', 'port', 'iface']},
   {id: 'nc', name: 'nc（netcat）', desc: 'TCP/UDP 端口连通测试', ifaceCap: '可指定源地址（网口）', fields: ['target', 'port', 'iface']},
-  {id: 'dig', name: 'dig', desc: 'DNS 解析测试（可指定 DNS 服务器与源地址）', ifaceCap: '可指定源地址（网口）', fields: ['target', 'dns']},
+  {id: 'dig', name: 'dig', desc: 'DNS 解析测试（可指定 DNS 服务器与网口源地址）', ifaceCap: '可指定源地址（网口）', fields: ['target', 'dns', 'iface']},
   {id: 'curl', name: 'curl', desc: 'HTTP(S) 访问测试（可指定网口/连接超时）', ifaceCap: '支持指定网口', fields: ['url', 'iface']}
 ];
 
@@ -336,12 +336,22 @@ function renderInterfaces() {
     }), '无匹配网口') + '</div>';
 }
 function closeIface() { const el = $('iface-detail'); if (el) el.innerHTML = ''; }
+// ifaceTypeText 把 /sys/class/net/<if>/type 的 ARPHRD 类型号转为中文说明；
+// 与 ethtool 的端口类型（PortType，如 MII/Twisted Pair）含义不同，不要混用。
+function ifaceTypeText(t) {
+  const map = {
+    '1': '以太网（Ethernet）', '24': 'IEEE 802.11 无线', '512': 'PPP', '768': 'IPIP 隧道',
+    '772': '回环（Loopback）', '776': 'IPv6 隧道', '778': 'GRE 隧道', '65534': '未指定（None）'
+  };
+  if (t === undefined || t === null || t === '') return '-';
+  return map[String(t)] || ('ARPHRD 类型 ' + t);
+}
 function showIface(name) {
   const i = ((DATA.interfaces && DATA.interfaces.interfaces) || []).find(x => x.name === name) || {};
   const rows = [
     ['网口', name], ['ifindex', i.ifindex], ['状态 operstate', i.state],
     ['carrier 载波', i.carrier], ['链路 link', i.link === 'yes' ? '有链路' : (i.link === 'no' ? '无链路' : '-')],
-    ['网口类型', i.type === '1' ? '以太网' : (i.type || '-')],
+    ['网口类型', ifaceTypeText(i.type)],
     ['MTU', i.mtu], ['速率', i.speedMbps ? i.speedMbps + ' Mbps' : '-'], ['双工', i.duplex || '-'],
     ['自协商', i.autoneg || '-'], ['端口类型', i.portType || '-'], ['驱动', i.driver || '-'],
     ['MAC', i.mac], ['IP 地址', (i.addresses || []).join(', ') || '-'], ['flags', (i.flags || []).join(',')],

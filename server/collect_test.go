@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -187,5 +188,103 @@ func TestSysNetReal(t *testing.T) {
 	}
 	if v := sysNet("lo", "address"); v == "" {
 		t.Fatal("lo address 为空")
+	}
+}
+
+// TestParseIPAddrJSONAndEnrich 验证 ip -j addr 解析与 enrichIfaces 的 type/sysfs 字段填充。
+func TestParseIPAddrJSONAndEnrich(t *testing.T) {
+	sysDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(sysDir, "eth0", "statistics"), 0o755)
+	_ = os.WriteFile(filepath.Join(sysDir, "eth0", "type"), []byte("1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(sysDir, "eth0", "address"), []byte("aa:bb:cc:dd:ee:ff\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(sysDir, "eth0", "statistics", "rx_bytes"), []byte("1234\n"), 0o700)
+	oldSys := sysNetRoot
+	sysNetRoot = sysDir
+	t.Cleanup(func() { sysNetRoot = oldSys })
+	raw := `[{"ifindex":2,"ifname":"eth0","flags":["BROADCAST","UP"],"mtu":1500,"operstate":"UP","address":"aa:bb:cc:dd:ee:ff","addr_info":[{"family":"inet","local":"10.0.0.5","prefixlen":24},{"family":"inet6","local":"fe80::1","prefixlen":64}]}]`
+	base, err := parseIPAddrJSON(raw, "eth0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(base) != 1 || !base[0].IsDefault || len(base[0].Addresses) != 2 || base[0].Addresses[0] != "10.0.0.5/24" {
+		t.Fatalf("base = %+v", base)
+	}
+	got := enrichIfaces(base)[0]
+	if got.Type != "1" || got.RxBytes != "1234" || got.MAC != "aa:bb:cc:dd:ee:ff" {
+		t.Fatalf("enriched = %+v", got)
+	}
+}
+
+// TestCollectInterfacesFallbackText 验证 ip -j addr 失败/不可解析时回退 ip -o addr/link 文本解析，并取默认出口。
+func TestCollectInterfacesFallbackText(t *testing.T) {
+	stubRun(t, map[string]string{
+		"ip -o addr show": "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n" +
+			"2: eth0@if3    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0\\       valid_lft forever preferred_lft forever\n" +
+			"2: eth0@if3    inet6 fe80::1/64 scope link \\       valid_lft forever preferred_lft forever\n",
+		"ip -o link show": "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n" +
+			"2: eth0@if3: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default \\    link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff\n",
+		"ip -o route": "default via 10.0.0.1 dev eth0 proto static metric 100 \n",
+	}, map[string]error{"ip -j addr": errors.New("unsupported -j"), "ip -j route": errors.New("unsupported -j")})
+	ifaces, defaultDev, err := collectInterfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaultDev != "eth0" {
+		t.Fatalf("defaultDev = %q", defaultDev)
+	}
+	if len(ifaces) != 2 {
+		t.Fatalf("ifaces = %+v", ifaces)
+	}
+	eth := ifaces[1]
+	if eth.Name != "eth0" || eth.State != "UP" || eth.MTU != 1500 || eth.MAC != "aa:bb:cc:dd:ee:ff" ||
+		!eth.IsDefault || len(eth.Addresses) != 2 || eth.Addresses[0] != "10.0.0.5/24" {
+		t.Fatalf("eth = %+v", eth)
+	}
+	if len(eth.Flags) != 4 || eth.Flags[0] != "BROADCAST" {
+		t.Fatalf("flags = %v", eth.Flags)
+	}
+}
+
+// TestCollectRoutesFallbackText 验证 ip -j route 失败时回退 ip -o route 文本解析（含网关/网口/协议/metric/src/flags/类型）。
+func TestCollectRoutesFallbackText(t *testing.T) {
+	stubRun(t, map[string]string{
+		"ip -o -s -d route": "unicast default via 192.168.50.1 dev enp2s0 proto static scope global metric 100 \n" +
+			"172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1 linkdown \n",
+		"ip rule":                 "0:\tfrom all lookup local\n",
+		"ip route show table all": "",
+	}, map[string]error{"ip -j -s -d route": errors.New("unsupported -j"), "ip -j -s -d -6 route": errors.New("unsupported -j")})
+	res, err := collectRoutes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Entries) != 2 {
+		t.Fatalf("entries = %+v", res.Entries)
+	}
+	e := res.Entries[0]
+	if e.Family != "ipv4" || e.Dst != "default" || e.Gateway != "192.168.50.1" || e.Dev != "enp2s0" ||
+		e.Type != "unicast" || e.Proto != "static" || e.Scope != "global" || e.Metric != "100" || e.Table != "main" {
+		t.Fatalf("entry0 = %+v", e)
+	}
+	e2 := res.Entries[1]
+	if e2.Prefsrc != "172.17.0.1" || len(e2.Flags) != 1 || e2.Flags[0] != "linkdown" {
+		t.Fatalf("entry1 = %+v", e2)
+	}
+}
+
+// TestIsExtraTableRoute 验证其他路由表条目按表名字段过滤（排除 local/main，行尾空格不影响）。
+func TestIsExtraTableRoute(t *testing.T) {
+	cases := map[string]bool{
+		"default via 10.0.0.1 dev eth0 table 100 ":               true,
+		"100.64.0.1 dev eth0 table 52":                           true,
+		"local 127.0.0.0/8 dev lo table local ":                  false,
+		"local 10.0.0.5 dev eth0 table main":                     false,
+		"default via 10.0.0.1 dev eth0":                          false,
+		"blackhole 10.0.0.0/8 table 200 metric 10":               true,
+		"broadcast 10.0.0.255 dev eth0 table local proto kernel": false,
+	}
+	for line, want := range cases {
+		if got := isExtraTableRoute(line); got != want {
+			t.Errorf("isExtraTableRoute(%q) = %v, want %v", line, got, want)
+		}
 	}
 }

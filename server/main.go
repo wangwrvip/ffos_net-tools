@@ -161,28 +161,35 @@ func newHandler(uiDir string) http.Handler {
 	return mux
 }
 
-// main 根据 ffos 注入的环境变量监听 Unix socket 或 127.0.0.1 端口并启动 HTTP 服务。
-func main() {
-	handler := newHandler(filepath.Join(".", "ui"))
-	var (
-		ln  net.Listener
-		err error
-	)
+// openListener 按 ffos 应用契约创建监听：
+// 优先 FFOS_APP_SOCKET 指定的 Unix socket（父目录自动创建、旧 socket 删除、权限收紧为 0600）；
+// 否则监听 127.0.0.1:$FFOS_APP_PORT（未设置时用 defaultPort）。禁止绑定公网地址。
+func openListener() (net.Listener, error) {
 	if socket := os.Getenv("FFOS_APP_SOCKET"); socket != "" {
 		_ = os.MkdirAll(filepath.Dir(socket), 0o755)
 		_ = os.Remove(socket)
-		ln, err = net.Listen("unix", socket)
-		if err == nil {
-			// 收紧 socket 权限为 0600（仅本机 ffos 网关访问）。
-			_ = os.Chmod(socket, 0o600)
+		ln, err := net.Listen("unix", socket)
+		if err != nil {
+			return nil, err
 		}
-	} else {
-		port := os.Getenv("FFOS_APP_PORT")
-		if port == "" {
-			port = defaultPort
+		// 收紧 socket 权限为 0600（仅本机 ffos 网关访问）。
+		if err := os.Chmod(socket, 0o600); err != nil {
+			_ = ln.Close()
+			return nil, err
 		}
-		ln, err = net.Listen("tcp", "127.0.0.1:"+port)
+		return ln, nil
 	}
+	port := os.Getenv("FFOS_APP_PORT")
+	if port == "" {
+		port = defaultPort
+	}
+	return net.Listen("tcp", "127.0.0.1:"+port)
+}
+
+// main 根据 ffos 注入的环境变量监听 Unix socket 或 127.0.0.1 端口并启动 HTTP 服务。
+func main() {
+	handler := newHandler(filepath.Join(".", "ui"))
+	ln, err := openListener()
 	if err != nil {
 		log.Fatalf("listen failed: %v", err)
 	}

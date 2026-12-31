@@ -11,10 +11,15 @@ import (
 	"time"
 )
 
-// diagnoseTimeout 是诊断命令默认超时时间（测试可覆盖）。
+// diagnoseTimeout 是诊断命令默认超时时间（包级变量，仅单测可覆盖，无环境变量/配置入口）。
 var diagnoseTimeout = 10 * time.Second
 
+// maxDiagnoseRawBytes 是诊断结果 raw 字段的最大字节数，超出时截断为首尾两段（保留尾部统计行）。
+const maxDiagnoseRawBytes = 64 * 1024
+
 // ToolSpec 是诊断工具元数据（服务端白名单来源，与前端工具下拉对应）。
+// Fields 取值为 target/iface/port/dns/url；其中 iface 对 ping/arping/mtr/traceroute/curl
+// 直接作为网口名传给命令，对 nc/dig/tcping 则先由 ifaceSourceAddr 解析为网口 IPv4 源地址再绑定。
 type ToolSpec struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
@@ -32,7 +37,7 @@ var diagnoseTools = []ToolSpec{
 	{ID: "traceroute", Name: "Traceroute", Desc: "逐跳路径探测（基于 UDP/ICMP，需 root）", IfaceCap: "支持指定网口", Fields: []string{"target", "iface"}},
 	{ID: "tcping", Name: "TCP 端口探测", Desc: "TCP 连接测试（Go 标准库直连，可绑定网口源地址）", IfaceCap: "可绑定指定网口", Fields: []string{"target", "port", "iface"}},
 	{ID: "nc", Name: "nc（netcat）", Desc: "TCP/UDP 端口连通测试", IfaceCap: "可指定源地址（网口）", Fields: []string{"target", "port", "iface"}},
-	{ID: "dig", Name: "dig", Desc: "DNS 解析测试（可指定 DNS 服务器与源地址）", IfaceCap: "可指定源地址（网口）", Fields: []string{"target", "dns"}},
+	{ID: "dig", Name: "dig", Desc: "DNS 解析测试（可指定 DNS 服务器与网口源地址）", IfaceCap: "可指定源地址（网口）", Fields: []string{"target", "dns", "iface"}},
 	{ID: "curl", Name: "curl", Desc: "HTTP(S) 访问测试（可指定网口/连接超时）", IfaceCap: "支持指定网口", Fields: []string{"url", "iface"}},
 }
 
@@ -195,6 +200,12 @@ func buildToolArgs(req DiagnoseRequest) (string, []string, error) {
 		return "nc", append(args, req.Target, req.Port), nil
 	case "dig":
 		args := []string{"+short"}
+		if req.Iface != "" {
+			// dig 的 -b 只接受源地址，因此把所选网口解析为 IPv4 地址；解析不到时与 nc/tcping 一致不附加该参数。
+			if src := ifaceSourceAddr(req.Iface); src != "" {
+				args = append(args, "-b", src)
+			}
+		}
 		if req.DNS != "" {
 			args = append(args, "@"+req.DNS)
 		}
@@ -212,7 +223,7 @@ func buildToolArgs(req DiagnoseRequest) (string, []string, error) {
 	return "", nil, fmt.Errorf("%w：不支持的工具 %q", errInvalidRequest, req.Tool)
 }
 
-// ifaceSourceAddr 取指定网口的 IPv4 地址（用于 nc -s 源地址绑定），取不到返回空。
+// ifaceSourceAddr 取指定网口的 IPv4 地址（用于 nc -s、dig -b 与 tcping 源地址绑定），取不到返回空。
 func ifaceSourceAddr(iface string) string {
 	ifaces, _, err := collectInterfaces()
 	if err != nil {
@@ -235,7 +246,7 @@ func ifaceSourceAddr(iface string) string {
 }
 
 // runDiagnose 执行已校验的诊断请求：白名单工具构造 argv、超时 10s、解析输出为统一结果。
-// 返回的错误分类：errToolMissing（工具未安装）、context.DeadlineExceeded（超时）等。
+// raw 输出超过 maxDiagnoseRawBytes 时截断并保留首尾；工具未安装/超时通过 ok=false + error/summary 文本返回。
 func runDiagnose(req DiagnoseRequest) DiagnoseResult {
 	res := DiagnoseResult{Tool: req.Tool}
 	switch req.Tool {
@@ -268,7 +279,7 @@ func runDiagnose(req DiagnoseRequest) DiagnoseResult {
 	defer cancel()
 	out, errOut, err := runToolCmd(ctx, name, args...)
 	raw := strings.TrimSpace(out + errOut)
-	res.Raw = raw
+	res.Raw = truncateOutput(raw, maxDiagnoseRawBytes)
 	if ctx.Err() == context.DeadlineExceeded {
 		res.Error = "超时"
 		res.Summary = "执行超时（" + diagnoseTimeout.String() + "）"
@@ -277,6 +288,8 @@ func runDiagnose(req DiagnoseRequest) DiagnoseResult {
 	switch req.Tool {
 	case "ping":
 		pr := parsePingOutput(out)
+		// ping 结构化结果里的 raw 同样受长度上限约束（解析仍基于完整 out，避免截断统计行）。
+		pr.Raw = truncateOutput(pr.Raw, maxDiagnoseRawBytes)
 		res.Ping = pr
 		res.OK = pr.Reachable
 		if res.OK {
@@ -350,6 +363,42 @@ func runDiagnose(req DiagnoseRequest) DiagnoseResult {
 		}
 	}
 	return res
+}
+
+// truncateOutput 把超过 limit 字节的文本截断为「头部 + 标记 + 尾部」；未超限原样返回。
+// 头部占保留预算的 1/3、尾部占 2/3，便于保留命令末尾的统计/汇总行；按 UTF-8 字符边界切分，避免半个汉字。
+// limit <= 0 表示不限制；limit 小于截断标记长度时退化为直接截取头部 limit 字节。
+func truncateOutput(s string, limit int) string {
+	if limit <= 0 || len(s) <= limit {
+		return s
+	}
+	const marker = "\n...[输出过长，已截断]...\n"
+	if limit <= len(marker) {
+		return s[:cutUTF8(s, limit)]
+	}
+	keep := limit - len(marker)
+	// 尾部占保留预算的 2/3，并回退到 UTF-8 字符首字节，避免出现半个汉字。
+	tailStart := cutUTF8(s, len(s)-keep*2/3)
+	headLen := limit - len(marker) - (len(s) - tailStart)
+	if headLen < 0 {
+		headLen = 0
+	}
+	head := s[:cutUTF8(s, headLen)]
+	return head + marker + s[tailStart:]
+}
+
+// cutUTF8 返回不超过 n 且位于 UTF-8 字符首字节的切分位置（s 的字节下标）。
+func cutUTF8(s string, n int) int {
+	if n >= len(s) {
+		return len(s)
+	}
+	if n < 0 {
+		return 0
+	}
+	for n > 0 && s[n]&0xC0 == 0x80 { // 0x80..0xBF 为 UTF-8 续字节
+		n--
+	}
+	return n
 }
 
 // countNonEmptyLines 统计非空行数（用于 dig 结果条数说明）。

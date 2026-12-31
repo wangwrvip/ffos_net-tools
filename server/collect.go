@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// Iface 是网口在概览与网口页展示的结构，由 ip -j addr、/sys/class/net 与 ethtool 合成。
+// Iface 是网口在概览与网口页展示的结构，由 ip -j addr（失败时回退 ip -o）、/sys/class/net 与 ethtool 合成。
 type Iface struct {
 	Name          string   `json:"name"`
 	IfIndex       int      `json:"ifindex"`
@@ -18,6 +18,7 @@ type Iface struct {
 	Flags         []string `json:"flags"`
 	MTU           int      `json:"mtu"`
 	MAC           string   `json:"mac"`
+	Type          string   `json:"type"` // Linux ARPHRD 类型号（/sys/class/net/<if>/type：1=以太网、772=回环等），与 portType 区分
 	Addresses     []string `json:"addresses"`
 	SpeedMbps     string   `json:"speedMbps"`
 	Duplex        string   `json:"duplex"`
@@ -142,9 +143,12 @@ func readFileString(path string) string {
 	return strings.TrimSpace(string(b))
 }
 
+// sysNetRoot 是 sysfs 网口目录的根路径；变量而非常量，仅便于单测指向临时目录。
+var sysNetRoot = "/sys/class/net"
+
 // sysNet 读取 /sys/class/net/<iface>/<file>。
 func sysNet(iface, file string) string {
-	return readFileString(filepath.Join("/sys/class/net", iface, file))
+	return readFileString(filepath.Join(sysNetRoot, iface, file))
 }
 
 // ethtoolInfo 执行 ethtool <iface>，解析速率/双工/自协商/端口/链路检测字段。
@@ -200,14 +204,34 @@ func driverName(iface string) string {
 	return filepath.Base(target)
 }
 
-// collectInterfaces 采集网口列表与默认出口网口。
+// collectInterfaces 采集网口列表与默认出口网口：优先 ip -j addr；失败时回退解析 ip -o addr/link 文本。
 func collectInterfaces() ([]Iface, string, error) {
-	out, _, err := runToolCmd(nil, "ip", "-j", "addr")
-	if err != nil {
-		return nil, "", fmt.Errorf("读取网口失败：%w", err)
+	defaultDev := ""
+	if routeOut, _, err := runToolCmd(nil, "ip", "-j", "route"); err == nil {
+		defaultDev = parseDefaultDev(routeOut)
+	} else if textOut, _, terr := runToolCmd(nil, "ip", "-o", "route"); terr == nil {
+		// ip -j 不可用时默认出口也从 ip -o route 文本取，避免默认网口标记丢失。
+		defaultDev = parseDefaultDevText(textOut)
 	}
-	routeOut, _, _ := runToolCmd(nil, "ip", "-j", "route")
-	defaultDev := parseDefaultDev(routeOut)
+	out, _, err := runToolCmd(nil, "ip", "-j", "addr")
+	if err == nil {
+		if ifaces, perr := parseIPAddrJSON(out, defaultDev); perr == nil {
+			return enrichIfaces(ifaces), defaultDev, nil
+		}
+	}
+	// 回退：部分板端 iproute2 版本不支持 -j，改用 `ip -o addr show` + `ip -o link show` 文本解析。
+	ifaces, ferr := collectInterfacesText(defaultDev)
+	if ferr != nil {
+		if err != nil {
+			return nil, defaultDev, fmt.Errorf("读取网口失败：%w", err)
+		}
+		return nil, defaultDev, ferr
+	}
+	return enrichIfaces(ifaces), defaultDev, nil
+}
+
+// parseIPAddrJSON 解析 ip -j addr 输出为 Iface 基础字段（尚未补 sysfs/ethtool 扩展字段）。
+func parseIPAddrJSON(out, defaultDev string) ([]Iface, error) {
 	var raw []struct {
 		IfIndex   int      `json:"ifindex"`
 		IfName    string   `json:"ifname"`
@@ -222,48 +246,162 @@ func collectInterfaces() ([]Iface, string, error) {
 		} `json:"addr_info"`
 	}
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {
-		return nil, defaultDev, fmt.Errorf("解析 ip -j addr 失败：%w", err)
+		return nil, fmt.Errorf("解析 ip -j addr 失败：%w", err)
 	}
 	result := make([]Iface, 0, len(raw))
 	for _, r := range raw {
-		eth := ethtoolInfo(r.IfName)
 		item := Iface{
 			Name: r.IfName, IfIndex: r.IfIndex, State: r.Operstate, Flags: r.Flags, MTU: r.MTU,
 			MAC: r.Address, IsDefault: r.IfName == defaultDev,
-			SpeedMbps:     cleanSpeed(firstNonEmpty(eth["speed"], sysNet(r.IfName, "speed"))),
-			Duplex:        firstNonEmpty(eth["duplex"], sysNet(r.IfName, "duplex")),
-			Autoneg:       eth["autoneg"],
-			PortType:      eth["port"],
-			Driver:        driverName(r.IfName),
-			Link:          eth["link"],
-			Carrier:       sysNet(r.IfName, "carrier"),
-			CarrierChange: sysNet(r.IfName, "carrier_changes"),
-			RxBytes:       sysNet(r.IfName, "statistics/rx_bytes"),
-			RxPackets:     sysNet(r.IfName, "statistics/rx_packets"),
-			RxErrors:      sysNet(r.IfName, "statistics/rx_errors"),
-			RxDropped:     sysNet(r.IfName, "statistics/rx_dropped"),
-			TxBytes:       sysNet(r.IfName, "statistics/tx_bytes"),
-			TxPackets:     sysNet(r.IfName, "statistics/tx_packets"),
-			TxErrors:      sysNet(r.IfName, "statistics/tx_errors"),
-			TxDropped:     sysNet(r.IfName, "statistics/tx_dropped"),
-			Collisions:    sysNet(r.IfName, "statistics/collisions"),
 		}
 		for _, a := range r.AddrInfo {
 			if a.Family == "inet" || a.Family == "inet6" {
 				item.Addresses = append(item.Addresses, fmt.Sprintf("%s/%d", a.Local, a.Prefixlen))
 			}
 		}
+		result = append(result, item)
+	}
+	return result, nil
+}
+
+// collectInterfacesText 用 ip -o addr show 与 ip -o link show 文本盲解析网口基础字段。
+// 两条命令都失败才返回错误；仅其中一条可用时仍返回已解析到的部分字段。
+func collectInterfacesText(defaultDev string) ([]Iface, error) {
+	addrOut, _, aerr := runToolCmd(nil, "ip", "-o", "addr", "show")
+	linkOut, _, lerr := runToolCmd(nil, "ip", "-o", "link", "show")
+	if aerr != nil && lerr != nil {
+		return nil, fmt.Errorf("读取网口失败：%v", aerr)
+	}
+	byName := map[string]*Iface{}
+	order := []string{}
+	get := func(name string, idx int) *Iface {
+		if it, ok := byName[name]; ok {
+			return it
+		}
+		it := &Iface{Name: name, IfIndex: idx}
+		byName[name] = it
+		order = append(order, name)
+		return it
+	}
+	if aerr == nil {
+		parseIPAddrText(addrOut, get)
+	}
+	if lerr == nil {
+		parseIPLinkText(linkOut, get)
+	}
+	if len(order) == 0 {
+		// 命令成功但没有任何网口输出视为失败，避免上层把「空列表」当成「没有已知网口」而误拒绝诊断请求。
+		return nil, fmt.Errorf("读取网口失败：ip -o 输出为空")
+	}
+	res := make([]Iface, 0, len(order))
+	for _, n := range order {
+		it := *byName[n]
+		it.IsDefault = n == defaultDev
+		res = append(res, it)
+	}
+	return res, nil
+}
+
+// parseIPAddrText 解析 ip -o addr show 文本行：`2: enp2s0    inet 192.168.50.33/24 ...`。
+// 网口名后可能带 `@父网口`（如 veth@if1），解析时去掉 @ 后缀。
+func parseIPAddrText(out string, get func(name string, idx int) *Iface) {
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(strings.ReplaceAll(line, "\\", " "))
+		if len(f) < 4 || !strings.HasSuffix(f[0], ":") {
+			continue
+		}
+		idx, err := strconv.Atoi(strings.TrimSuffix(f[0], ":"))
+		if err != nil {
+			continue
+		}
+		name := strings.TrimSuffix(f[1], ":")
+		if i := strings.Index(name, "@"); i > 0 {
+			name = name[:i]
+		}
+		family := f[2]
+		if family != "inet" && family != "inet6" {
+			continue
+		}
+		item := get(name, idx)
+		item.Addresses = append(item.Addresses, f[3])
+	}
+}
+
+// parseIPLinkText 解析 ip -o link show 文本行：`2: enp2s0: <BROADCAST,...,UP> mtu 1500 ... state UP ... link/ether <mac>`。
+// 用于回退时补充 state/flags/mtu/MAC。
+func parseIPLinkText(out string, get func(name string, idx int) *Iface) {
+	for _, line := range strings.Split(out, "\n") {
+		clean := strings.ReplaceAll(line, "\\", " ")
+		f := strings.Fields(clean)
+		if len(f) < 3 || !strings.HasSuffix(f[0], ":") {
+			continue
+		}
+		idx, err := strconv.Atoi(strings.TrimSuffix(f[0], ":"))
+		if err != nil {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimSuffix(f[1], ":"), "@if0")
+		if i := strings.Index(name, "@"); i > 0 {
+			name = name[:i]
+		}
+		item := get(name, idx)
+		for i := 2; i < len(f); i++ {
+			switch {
+			case strings.HasPrefix(f[i], "<") && strings.HasSuffix(f[i], ">"):
+				flags := strings.TrimSuffix(strings.TrimPrefix(f[i], "<"), ">")
+				if flags != "" {
+					item.Flags = strings.Split(flags, ",")
+				}
+			case f[i] == "mtu" && i+1 < len(f):
+				item.MTU, _ = strconv.Atoi(f[i+1])
+			case f[i] == "state" && i+1 < len(f):
+				item.State = f[i+1]
+			case f[i] == "link/ether" && i+1 < len(f):
+				item.MAC = f[i+1]
+			}
+		}
+	}
+}
+
+// enrichIfaces 为网口列表补充 /sys/class/net、ethtool 与虚拟设备信息。
+func enrichIfaces(raw []Iface) []Iface {
+	result := make([]Iface, 0, len(raw))
+	for _, base := range raw {
+		r := base
+		eth := ethtoolInfo(r.Name)
+		item := Iface{
+			Name: r.Name, IfIndex: r.IfIndex, State: r.State, Flags: r.Flags, MTU: r.MTU,
+			MAC: r.MAC, Addresses: r.Addresses, IsDefault: r.IsDefault,
+			Type:          sysNet(r.Name, "type"),
+			SpeedMbps:     cleanSpeed(firstNonEmpty(eth["speed"], sysNet(r.Name, "speed"))),
+			Duplex:        firstNonEmpty(eth["duplex"], sysNet(r.Name, "duplex")),
+			Autoneg:       eth["autoneg"],
+			PortType:      eth["port"],
+			Driver:        driverName(r.Name),
+			Link:          eth["link"],
+			Carrier:       sysNet(r.Name, "carrier"),
+			CarrierChange: sysNet(r.Name, "carrier_changes"),
+			RxBytes:       sysNet(r.Name, "statistics/rx_bytes"),
+			RxPackets:     sysNet(r.Name, "statistics/rx_packets"),
+			RxErrors:      sysNet(r.Name, "statistics/rx_errors"),
+			RxDropped:     sysNet(r.Name, "statistics/rx_dropped"),
+			TxBytes:       sysNet(r.Name, "statistics/tx_bytes"),
+			TxPackets:     sysNet(r.Name, "statistics/tx_packets"),
+			TxErrors:      sysNet(r.Name, "statistics/tx_errors"),
+			TxDropped:     sysNet(r.Name, "statistics/tx_dropped"),
+			Collisions:    sysNet(r.Name, "statistics/collisions"),
+		}
 		for _, vf := range []struct {
 			name string
 			dir  string
 		}{{"bond", "bonding"}, {"bridge", "bridge"}, {"vlan", "vlan_parent"}, {"wireless", "wireless"}} {
-			if _, err := os.Stat(filepath.Join("/sys/class/net", r.IfName, vf.dir)); err == nil {
+			if _, err := os.Stat(filepath.Join(sysNetRoot, r.Name, vf.dir)); err == nil {
 				item.Virtual = append(item.Virtual, vf.name)
 			}
 		}
 		result = append(result, item)
 	}
-	return result, defaultDev, nil
+	return result
 }
 
 // firstNonEmpty 返回第一个非空字符串。
@@ -290,6 +428,23 @@ func parseDefaultDev(routeJSON string) string {
 	for _, r := range routes {
 		if r.Dst == "default" && (r.Family == "" || r.Family == "inet") {
 			return r.Dev
+		}
+	}
+	return ""
+}
+
+// parseDefaultDevText 从 ip -o route 文本中找出 default 路由的网口（ip -j 不可用时的回退）。
+func parseDefaultDevText(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		// 形如 `default via 192.168.50.1 dev enp2s0 proto static metric 100`。
+		if len(f) < 4 || (f[0] != "default" && f[1] != "default") {
+			continue
+		}
+		for i := 0; i < len(f)-1; i++ {
+			if f[i] == "dev" {
+				return f[i+1]
+			}
 		}
 	}
 	return ""
@@ -366,7 +521,8 @@ func parseArpOutput(out string) []ArpEntry {
 	return res
 }
 
-// collectRoutes 用 ip -j -s -d route 读取 IPv4/IPv6 路由表，并补充 ip rule 与 table all。
+// collectRoutes 用 ip -j -s -d route 读取 IPv4/IPv6 路由表（失败时回退 ip -o -s -d route 文本），
+// 并补充 ip rule 与 table all。
 func collectRoutes() (RoutesResult, error) {
 	res := RoutesResult{}
 	for _, fam := range []string{"ipv4", "ipv6"} {
@@ -374,22 +530,34 @@ func collectRoutes() (RoutesResult, error) {
 		if fam == "ipv6" {
 			args = []string{"-j", "-s", "-d", "-6", "route"}
 		}
-		out, _, err := runToolCmd(nil, "ip", args...)
-		if err != nil {
+		parsed := false
+		if out, _, err := runToolCmd(nil, "ip", args...); err == nil {
+			var raw []map[string]any
+			if json.Unmarshal([]byte(out), &raw) == nil {
+				parsed = true
+				for _, m := range raw {
+					res.Entries = append(res.Entries, RouteEntry{
+						Family: fam, Dst: strVal(m["dst"]), Gateway: strVal(m["gateway"]), Dev: strVal(m["dev"]),
+						Type: firstNonEmpty(strVal(m["type"]), "unicast"), Proto: strVal(m["protocol"]),
+						Scope: strVal(m["scope"]), Metric: strVal(m["metric"]), Prefsrc: strVal(m["prefsrc"]),
+						Flags: strSlice(m["flags"]), Used: intPtr(m["used"]), Expires: intPtr(m["expires"]),
+						MTU: intPtr(m["mtu"]), Table: "main",
+					})
+				}
+			}
+		}
+		if parsed {
 			continue
 		}
-		var raw []map[string]any
-		if json.Unmarshal([]byte(out), &raw) != nil {
-			continue
+		// 回退：iproute2 不支持 -j 时解析 `ip -o -s -d [-6] route` 的文本行。
+		textArgs := []string{"-o", "-s", "-d", "route"}
+		if fam == "ipv6" {
+			textArgs = []string{"-o", "-s", "-d", "-6", "route"}
 		}
-		for _, m := range raw {
-			res.Entries = append(res.Entries, RouteEntry{
-				Family: fam, Dst: strVal(m["dst"]), Gateway: strVal(m["gateway"]), Dev: strVal(m["dev"]),
-				Type: firstNonEmpty(strVal(m["type"]), "unicast"), Proto: strVal(m["protocol"]),
-				Scope: strVal(m["scope"]), Metric: strVal(m["metric"]), Prefsrc: strVal(m["prefsrc"]),
-				Flags: strSlice(m["flags"]), Used: intPtr(m["used"]), Expires: intPtr(m["expires"]),
-				MTU: intPtr(m["mtu"]), Table: "main",
-			})
+		if textOut, _, err := runToolCmd(nil, "ip", textArgs...); err == nil {
+			for _, e := range parseRouteText(textOut, fam) {
+				res.Entries = append(res.Entries, e)
+			}
 		}
 	}
 	if out, _, err := runToolCmd(nil, "ip", "rule"); err == nil {
@@ -401,11 +569,7 @@ func collectRoutes() (RoutesResult, error) {
 	}
 	if out, _, err := runToolCmd(nil, "ip", "route", "show", "table", "all"); err == nil {
 		for _, line := range strings.Split(out, "\n") {
-			s := strings.TrimSpace(line)
-			if s == "" {
-				continue
-			}
-			if strings.Contains(s, " table ") && !strings.Contains(s, " table local ") && !strings.Contains(s, " table main ") {
+			if s := strings.TrimSpace(line); isExtraTableRoute(s) {
 				res.ExtraTables = append(res.ExtraTables, s)
 			}
 		}
@@ -414,6 +578,79 @@ func collectRoutes() (RoutesResult, error) {
 		return res, errors.New("读取路由表失败")
 	}
 	return res, nil
+}
+
+// isExtraTableRoute 判断 `ip route show table all` 的一行是否属于「其他路由表」：
+// 要求含 `table <名>` 且表名不是 local / main（主表与本地表已由 entries 展示）。
+// 按字段判断而不是子串匹配，避免行尾空格或 `table local` 收尾时漏判。
+func isExtraTableRoute(line string) bool {
+	f := strings.Fields(line)
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "table" {
+			return f[i+1] != "local" && f[i+1] != "main"
+		}
+	}
+	return false
+}
+
+// parseRouteText 解析 ip -o [-6] [-s] -d route 的文本行，例如：
+// `unicast default via 192.168.50.1 dev enp2s0 proto static scope global metric 100 \    linkdown`。
+// 仅解析首行字段（续行的 cache 统计不展开），type 缺省为 unicast、table 固定 main。
+func parseRouteText(out, family string) []RouteEntry {
+	var res []RouteEntry
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(strings.ReplaceAll(line, "\\", " "))
+		if len(f) < 2 {
+			continue
+		}
+		e := RouteEntry{Family: family, Type: "unicast", Table: "main"}
+		i := 0
+		// 可选的路由类型前缀（unicast/local/blackhole/unreachable/prohibit/throw/multicast/anycast/nat）。
+		switch f[0] {
+		case "unicast", "local", "broadcast", "multicast", "unreachable", "blackhole", "prohibit", "throw", "anycast", "nat":
+			e.Type = f[0]
+			i = 1
+		}
+		if i >= len(f) {
+			continue
+		}
+		e.Dst = f[i]
+		i++
+		for ; i < len(f); i++ {
+			switch f[i] {
+			case "via", "dev", "proto", "scope", "metric", "src", "mtu", "table":
+				if i+1 < len(f) {
+					val := f[i+1]
+					switch f[i] {
+					case "via":
+						e.Gateway = val
+					case "dev":
+						e.Dev = val
+					case "proto":
+						e.Proto = val
+					case "scope":
+						e.Scope = val
+					case "metric":
+						e.Metric = val
+					case "src":
+						e.Prefsrc = val
+					case "mtu":
+						if n, err := strconv.ParseInt(val, 10, 64); err == nil {
+							e.MTU = &n
+						}
+					case "table":
+						e.Table = val
+					}
+					i++
+				}
+			case "linkdown", "pervasive", "dead":
+				// 无值标记归入 flags，供页面 linkdown 统计与着色。
+				e.Flags = append(e.Flags, f[i])
+			}
+		}
+		res = append(res, e)
+	}
+	return res
 }
 
 // strVal 把 JSON 任意值转成字符串。

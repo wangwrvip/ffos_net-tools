@@ -13,9 +13,16 @@ import (
 // errToolMissing 表示所需外部命令（随包二进制与系统 PATH 均）不存在。
 var errToolMissing = errors.New("tool missing")
 
-// bundledLibDir 返回随包依赖库目录（相对应用工作目录的 lib/）。
-func bundledLibDir() string {
-	return filepath.Join(".", "lib")
+// bundledBinDir 与 bundledLibDir 是随包运行时相对应用工作目录（安装根目录）的目录名。
+// 常量而非可配置项：应用契约要求服务以应用根目录为工作目录启动，bin/ 与 lib/ 均在该目录下。
+const (
+	bundledBinDir = "bin"
+	bundledLibDir = "lib"
+)
+
+// bundledLibPath 返回随包依赖库目录（相对应用工作目录的 ./lib）。
+func bundledLibPath() string {
+	return filepath.Join(".", bundledLibDir)
 }
 
 // resolveTool 定位外部命令：
@@ -23,7 +30,7 @@ func bundledLibDir() string {
 // 2) 否则回退系统 PATH。
 // 返回命令路径与是否为随包二进制（随包二进制执行时需要追加 LD_LIBRARY_PATH）。
 func resolveTool(name string) (string, bool) {
-	p := filepath.Join(".", "bin", name)
+	p := filepath.Join(".", bundledBinDir, name)
 	if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
 		return p, true
 	}
@@ -46,7 +53,7 @@ func toolEnv(bundled bool) []string {
 	if !bundled {
 		return env
 	}
-	libDir := bundledLibDir()
+	libDir := bundledLibPath()
 	if abs, err := filepath.Abs(libDir); err == nil {
 		libDir = abs
 	}
