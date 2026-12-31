@@ -1,6 +1,6 @@
 # server/collect.go 模块代码检查
 
-检查日期：2026-12-31
+检查日期：2026-12-31（评审批次修复后复检 2026-12-31）
 检查依据：`docs/开发文档/代码检查/index.md`、`docs/开发文档/规范/代码规范.md`
 检查文件：server/collect.go（含关联的 server/runtime.go、server/diagnose.go、server/main.go）
 
@@ -56,7 +56,8 @@
 
 ## 修复轮复检
 
-- 复检 `go test ./server` 通过（17 个测试）；`go vet ./server` 无输出；`gofmt -l server` 无输出。
+- 复检 `go test ./server` 通过（34 个 Go 测试函数）；`go vet ./server` 无输出；`gofmt -l server` 无输出；`node scripts/ui_check.js` 65 条断言通过。
+- 评审批次修复新增/调整：`Iface.Type`（`/sys/class/net/<if>/type`）、`ip -o` 回退（`parseIPAddrText`/`parseIPLinkText`/`parseRouteText`/`parseDefaultDevText`）、`isExtraTableRoute` 按 table 字段过滤、`openListener` 提取、`dig -b`、`raw` 64 KiB 截断、`ifaceTypeText` 前端映射；均带中文注释与单测。
 
 ## 已核实可接受（不列为问题）
 

@@ -207,6 +207,7 @@ func TestBuildToolArgsIface(t *testing.T) {
 		{"dig-iface", DiagnoseRequest{Tool: "dig", Target: "example.com", DNS: "1.1.1.1", Iface: "eth0"}, "dig +short -b 10.0.0.5 @1.1.1.1 example.com"},
 		{"nc-iface", DiagnoseRequest{Tool: "nc", Target: "1.1.1.1", Port: "22", Iface: "eth0"}, "nc -v -w 2 -s 10.0.0.5 1.1.1.1 22"},
 		{"curl", DiagnoseRequest{Tool: "curl", URL: "https://example.com", Iface: "eth0"}, "curl -sS -m 3 -o /dev/null -w HTTP %{http_code} connect=%{time_connect}s total=%{time_total}s --interface eth0 https://example.com"},
+		{"tcping", DiagnoseRequest{Tool: "tcping", Target: "1.1.1.1", Port: "22", Iface: "eth0"}, ""},
 	}
 	stubIfaceSource(t, ipAddrJSON, nil)
 	for _, c := range cases {
@@ -217,6 +218,9 @@ func TestBuildToolArgsIface(t *testing.T) {
 		got := strings.Join(append([]string{name}, args...), " ")
 		if got != c.want {
 			t.Errorf("%s\n got  %q\n want %q", c.name, got, c.want)
+		}
+		if c.req.Tool == "tcping" && name != "" {
+			t.Errorf("tcping 不走外部命令，应返回空命令名，得到 %q", name)
 		}
 	}
 }

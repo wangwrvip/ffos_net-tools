@@ -19,19 +19,9 @@
           "file": "Makefile"
         },
         {
-          "name": "scripts/pack-app.sh",
+          "name": "icon.svg",
           "type": "file",
-          "file": "scripts/pack-app.sh"
-        },
-        {
-          "name": "server/main.go",
-          "type": "file",
-          "file": "server/main.go"
-        },
-        {
-          "name": "server/main_test.go",
-          "type": "file",
-          "file": "server/main_test.go"
+          "file": "icon.svg"
         },
         {
           "name": "ui/index.html",
@@ -44,34 +34,69 @@
           "file": "ui/app.js"
         },
         {
-          "name": "icon.svg",
+          "name": "server/main.go",
           "type": "file",
-          "file": "icon.svg"
-        },
-        {
-          "name": "defaultPort",
-          "type": "variable",
           "file": "server/main.go"
         },
         {
-          "name": "newHandler",
-          "type": "function",
-          "file": "server/main.go"
+          "name": "server/collect.go",
+          "type": "file",
+          "file": "server/collect.go"
         },
         {
-          "name": "main",
-          "type": "function",
-          "file": "server/main.go"
+          "name": "server/diagnose.go",
+          "type": "file",
+          "file": "server/diagnose.go"
         },
         {
-          "name": "TestBuildToolArgsIface",
-          "type": "function",
+          "name": "server/runtime.go",
+          "type": "file",
+          "file": "server/runtime.go"
+        },
+        {
+          "name": "server/main_test.go",
+          "type": "file",
           "file": "server/main_test.go"
+        },
+        {
+          "name": "server/diagnose_test.go",
+          "type": "file",
+          "file": "server/diagnose_test.go"
+        },
+        {
+          "name": "scripts/ui_check.js",
+          "type": "file",
+          "file": "scripts/ui_check.js"
+        },
+        {
+          "name": "scripts/pack-app.sh",
+          "type": "file",
+          "file": "scripts/pack-app.sh"
+        },
+        {
+          "name": "scripts/fetch-tools.sh",
+          "type": "file",
+          "file": "scripts/fetch-tools.sh"
+        },
+        {
+          "name": "scripts/pack-arch.sh",
+          "type": "file",
+          "file": "scripts/pack-arch.sh"
+        },
+        {
+          "name": "scripts/prepare-sysroot-arm64.sh",
+          "type": "file",
+          "file": "scripts/prepare-sysroot-arm64.sh"
         },
         {
           "name": "APP_ID",
           "type": "variable",
           "file": "Makefile"
+        },
+        {
+          "name": "defaultPort",
+          "type": "variable",
+          "file": "server/main.go"
         },
         {
           "name": "FFOS_APP_SOCKET",
@@ -86,12 +111,27 @@
           "pattern": "\"FFOS_APP_PORT\""
         },
         {
-          "name": "defaultPort",
-          "type": "variable",
+          "name": "apiError",
+          "type": "function",
+          "file": "server/main.go"
+        },
+        {
+          "name": "writeJSON",
+          "type": "function",
+          "file": "server/main.go"
+        },
+        {
+          "name": "toolStatus",
+          "type": "function",
           "file": "server/main.go"
         },
         {
           "name": "newHandler",
+          "type": "function",
+          "file": "server/main.go"
+        },
+        {
+          "name": "openListener",
           "type": "function",
           "file": "server/main.go"
         },
@@ -131,7 +171,17 @@
           "file": "server/collect.go"
         },
         {
+          "name": "diagnoseTools",
+          "type": "variable",
+          "file": "server/diagnose.go"
+        },
+        {
           "name": "validateDiagnose",
+          "type": "function",
+          "file": "server/diagnose.go"
+        },
+        {
+          "name": "buildToolArgs",
           "type": "function",
           "file": "server/diagnose.go"
         },
@@ -141,7 +191,32 @@
           "file": "server/diagnose.go"
         },
         {
+          "name": "ifaceSourceAddr",
+          "type": "function",
+          "file": "server/diagnose.go"
+        },
+        {
+          "name": "truncateOutput",
+          "type": "function",
+          "file": "server/diagnose.go"
+        },
+        {
+          "name": "maxDiagnoseRawBytes",
+          "type": "variable",
+          "file": "server/diagnose.go"
+        },
+        {
+          "name": "diagnoseTimeout",
+          "type": "variable",
+          "file": "server/diagnose.go"
+        },
+        {
           "name": "resolveTool",
+          "type": "function",
+          "file": "server/runtime.go"
+        },
+        {
+          "name": "toolEnv",
           "type": "function",
           "file": "server/runtime.go"
         },
@@ -152,44 +227,9 @@
           "pattern": "var runToolCmd"
         },
         {
-          "name": "scripts/fetch-tools.sh",
-          "type": "file",
-          "file": "scripts/fetch-tools.sh"
-        },
-        {
-          "name": "scripts/pack-arch.sh",
-          "type": "file",
-          "file": "scripts/pack-arch.sh"
-        },
-        {
-          "name": "ui/app.js",
-          "type": "file",
-          "file": "ui/app.js"
-        },
-        {
-          "name": "ui/index.html",
-          "type": "file",
-          "file": "ui/index.html"
-        },
-        {
-          "name": "Makefile",
-          "type": "file",
-          "file": "Makefile"
-        },
-        {
-          "name": "APP_ID",
-          "type": "variable",
-          "file": "Makefile"
-        },
-        {
-          "name": "manifest.json",
-          "type": "file",
-          "file": "manifest.json"
-        },
-        {
-          "name": "scripts/prepare-sysroot-arm64.sh",
-          "type": "file",
-          "file": "scripts/prepare-sysroot-arm64.sh"
+          "name": "TestBuildToolArgsIface",
+          "type": "function",
+          "file": "server/diagnose_test.go"
         }
       ]
     },

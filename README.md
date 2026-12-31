@@ -4,7 +4,7 @@
 
 - **概览**：默认出口网口/网关、网口 UP 数、ARP/路由/防火墙/端口计数、网口概览与网络概况。
 - **诊断**：工具下拉 + 动态表单，执行 9 种连通性诊断（`ping`、`arping`、`mtr`、`tracepath`、`traceroute`、TCP 端口探测、`nc`、`dig`、`curl`），支持指定网口/源地址。
-- **网口**：状态、链路、MTU、速率、双工、自协商、驱动、MAC、IP、收/发流量、错误/丢弃；点网口名看详情（链路变化次数、收发包/字节、冲突、虚拟设备等）。
+- **网口**：状态、链路、MTU、速率、双工、自协商、驱动、MAC、IP、收/发流量、错误/丢弃；点网口名看详情（网口类型 `/sys/class/net/<if>/type`、链路变化次数、收发包/字节、冲突、虚拟设备等）。
 - **ARP**：邻居表（`ip -j -s neigh`，回退 `arp -n`）+ 9 种状态中文说明与分布。
 - **路由**：路由表（IPv4/IPv6）、策略路由规则（`ip rule`）、其他路由表条目与字段说明。
 - **防火墙**：`iptables -S` 解析，每条规则有中文功能说明，支持链/动作筛选。
@@ -30,7 +30,8 @@
 │  ├─ fetch-tools.sh             # 获取随包 ss/ethtool（amd64/arm64）与依赖闭包
 │  ├─ pack-app.sh                # 打包 .opkg（白名单含 bin/ss、bin/ethtool、lib/）
 │  ├─ pack-arch.sh               # 跨架构暂存打包，不覆盖本机构建
-│  └─ prepare-sysroot-arm64.sh   # 准备 qemu-aarch64 冒烟用 sysroot（.tmp/）
+│  ├─ prepare-sysroot-arm64.sh   # 准备 qemu-aarch64 冒烟用 sysroot（.tmp/）
+│  └─ ui_check.js                # 前端零依赖 DOM 桩自检（make test 在有 node 时调用）
 ├─ Makefile                      # fetch-tools/build/test/pack/clean + 跨架构目标
 ├─ third_party/tools/...         # 随包运行时来源（fetch-tools 解包，不入库/不入包）
 ├─ lib/、bin/、dist/、build/     # 构建产物（不入库）
@@ -41,7 +42,7 @@
 
 ```bash
 make fetch-tools   # 下载解包随包 ss/ethtool（amd64/arm64）到 third_party/tools/v1/linux-<arch>/
-make test          # CGO_ENABLED=0 go test ./...（17 个测试：解析/回退/白名单/argv/超时等）
+make test          # CGO_ENABLED=0 go test ./...（34 个 Go 测试函数：解析/回退/白名单/argv/超时/截断/API 等）+ node scripts/ui_check.js（有 node 时，65 条断言）
 make build         # 生成 bin/server 并复制随包 bin/{ss,ethtool}、lib/
 make pack          # 先 build，再打包 dist/com.ffos.net-tools.opkg
 make clean         # 删除 bin、dist、lib、third_party、.tmp
@@ -52,8 +53,10 @@ make pack-linux-amd64  / pack-linux-arm64    # 生成 dist/com.ffos.net-tools-li
 
 - 随包 `ss`（iproute2）与 `ethtool` 来自 Ubuntu noble 的 `iproute2`/`ethtool` deb，依赖按 NEEDED 闭包复制、排除系统基础库（libc/libm/libstdc++/libgcc_s/libresolv）；`ss` 最高要求 `GLIBC_2.38`、`ethtool` 要求 `GLIBC_2.34`（板端 glibc 需不低于此）。
 - 本机直接运行服务：`FFOS_APP_PORT=18090 ./bin/server`（前端 `http://127.0.0.1:18090/`）；正式以 root 运行。
+- **须在应用根目录（`bin/server`、`ui/`、`lib/` 所在目录）执行**：服务按相对工作目录加载 `ui/`、随包 `bin/{ss,ethtool}` 与 `lib/`，在其它目录启动会 404 或找不到随包工具。
 - arm64 本机冒烟：`scripts/prepare-sysroot-arm64.sh` 生成 `.tmp/sysroot-arm64/rootfs/`，再 `qemu-aarch64-static -L .tmp/sysroot-arm64/rootfs -E LD_LIBRARY_PATH=build/linux-arm64/lib build/linux-arm64/bin/ss -h`（`bin/server` 为静态二进制可直接 qemu 运行；用户态验证不能替代上板）。
 - 文档自检：`python3 tools/doc_kit/doc_lint.py`；符号校验：`python3 tools/doc_kit/doc_symbols.py`。
+- 测试数量口径：Go 测试函数 34 个（`server/*_test.go`）；TC-NET 用例 17 条（`TC-NET-001～017`，见 `docs/开发文档/详细设计/测试设计/用例/net-tools.md`）；前端自检断言 65 条。
 
 ## 接口
 
@@ -70,9 +73,11 @@ make pack-linux-amd64  / pack-linux-arm64    # 生成 dist/com.ffos.net-tools-li
 | `GET /api/ports` | TCP/UDP 监听与连接（skmem/uid/cgroup/timer/tcpInfo/process） |
 | `GET /api/diagnose?tool=&target=&iface=&port=&dns=&url=` | 9 种诊断工具；参数校验失败返回 400 `INVALID_REQUEST`；工具缺失/超时给明确说明 |
 
-诊断工具白名单：`ping`、`arping`、`mtr`、`tracepath`、`traceroute`、`tcping`、`nc`、`dig`、`curl`。网口参数：`ping/arping/mtr -I <iface>`、`traceroute -i <iface>`、`nc -s <网口源地址>`、`dig -b <源地址>`、`curl --interface <iface>`、`tcping` 绑定网口源地址；命令用 `exec.CommandContext` 直传 argv（不走 shell）。
+诊断工具白名单：`ping`、`arping`、`mtr`、`tracepath`、`traceroute`、`tcping`、`nc`、`dig`、`curl`。网口参数：`ping/arping/mtr -I <iface>`、`traceroute -i <iface>`、`nc -s <网口源地址>`、`dig -b <网口源地址>`（`-b` 只接受源地址，由所选网口 IPv4 解析得到）、`curl --interface <iface>`、`tcping` 绑定网口源地址；命令用 `exec.CommandContext` 直传 argv（不走 shell）。诊断结果 `raw` 超过 64 KiB 时截断并保留首尾（带截断标记），ping 结构化 `raw` 同样受限。
 
 ## 本地调试（ffos-app dev）
+
+> 以下 `ffos-app dev` / `validate` 段落按 ffos 平台契约整理，**未经本机 `ffos-app` 实测**（本机未安装该 CLI）。
 
 ```bash
 ffos-app dev . --listen 127.0.0.1:18090
@@ -95,13 +100,14 @@ ffos-app dev . --listen 127.0.0.1:18090
 
 ```bash
 make pack
-# 等价于：ffos-app pack . dist/com.ffos.net-tools.opkg
-ffos-app validate .
+# 实际执行：scripts/pack-app.sh . dist/com.ffos.net-tools.opkg
+# 自定义白名单（含 bin/ss、bin/ethtool、lib/），与 `ffos-app pack` 不等价，请勿互换
+ffos-app validate .   # 未经本机 ffos-app 实测（CLI 未安装）
 ```
 
 - `.opkg` 运行时白名单：`manifest.json`、`icon.svg`、`ui/`、`bin/server`、`bin/ss`、`bin/ethtool`、`lib/`，以及存在时的 `app-key.json`（本工程已签发）；源码 `server/`、文档、脚本与 README 不进入包。
 - 跨架构包：`dist/com.ffos.net-tools-linux-amd64.opkg`、`dist/com.ffos.net-tools-linux-arm64.opkg`；包内 `bin/server` 为对应架构静态二进制，`bin/{ss,ethtool}` 为对应架构动态二进制并随包 `lib/`。
-- 缺失 `app-key.json` 仍可通过 `ffos-app validate` 与 `make pack`（开发期），但上传安装返回 403 `APP_KEY_INVALID`；需平台方按 `manifest.id + name + permissions` 签发（`app-key.json` 为公开签名文件，平台私钥不得入库）。
+- `app-key.json` 现状：已由平台方按 `manifest.id + name + permissions` 签发（root 权限），被 `.gitignore` 忽略、不入库；打包时存在则打入包根。缺失 `app-key.json` 时 `make pack` 仍可完成（开发期），但上传安装会被拒（`APP_KEY_INVALID`）；`ffos-app validate` 的对应行为未经本机实测；平台私钥不得入库。
 
 ## 对接约定
 

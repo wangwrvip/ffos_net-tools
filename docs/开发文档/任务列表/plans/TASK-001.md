@@ -1,7 +1,7 @@
 # TASK-001：ffos net-tools 网络工具应用（com.ffos.net-tools）
 
 更新日期：2026-12-31
-状态：进行中
+状态：进行中（实现本机完成，待上板验证）
 
 ## 目标
 
@@ -40,18 +40,18 @@
 
 ### M3 诊断（server）
 
-- `server/diagnose.go`：工具白名单 `ToolSpec`（ping/arping/mtr/tracepath/traceroute/tcping/nc/dig/curl）与中文元数据；参数校验（target/port/iface/dns/url，防注入）；`exec.CommandContext` argv 构造（网口：ping -I、arping -I、mtr -I、traceroute -i、nc -s 源地址、dig -b 源地址、curl --interface；tcping 绑定网口源地址）；超时与输出截断；ping 汇总解析；`TOOL_MISSING`/`TIMEOUT`。
+- `server/diagnose.go`：工具白名单 `ToolSpec`（ping/arping/mtr/tracepath/traceroute/tcping/nc/dig/curl）与中文元数据；参数校验（target/port/iface/dns/url，防注入）；`exec.CommandContext` argv 构造（网口：ping -I、arping -I、mtr -I、traceroute -i、nc -s 源地址、dig -b 源地址、curl --interface；tcping 绑定网口源地址）；超时（默认 10s，包级变量仅单测可覆盖）与输出截断（raw 上限 64 KiB，保留头尾与截断标记）；ping 汇总解析；工具缺失/超时统一 HTTP 200 + `ok=false` + `error`/`summary` 文本（`工具未安装：<name>` / `超时`），无 `TOOL_MISSING`/`TIMEOUT` 错误码字段。
 - 验收：TC-NET-008～014。
 
 ### M4 HTTP API 与静态前端
 
-- `server/main.go`/`server/api.go`：路由 `/api/{health,overview,interfaces,arp,routes,firewall,ports,diagnose}`、错误信封、静态 `ui/`、Unix socket 0600 / `127.0.0.1:$FFOS_APP_PORT`（默认 18090）、数据/配置目录环境变量。
-- `ui/index.html`、`ui/app.js`：移植 `.tmp/net-tools-demo/index.html` 的 7 页签与全部交互（检索/筛选、网口详情、ARP/路由/防火墙/端口说明表、防火墙中文说明、诊断下拉+动态表单+结果、CGroup 截断悬停、表格横向滚动），API 改为相对路径 `api/...`；Host Bridge `v:1`；无 alert/confirm/prompt。
+- `server/main.go`：路由 `/api/{health,overview,interfaces,arp,routes,firewall,ports,diagnose}`、错误信封、静态 `ui/`、Unix socket 0600 / `127.0.0.1:$FFOS_APP_PORT`（默认 18090）；监听逻辑抽为 `openListener` 便于单测；数据/配置目录环境变量由平台注入（本应用不写入）。
+- `ui/index.html`、`ui/app.js`：参考一次性原型（已删除）移植 7 页签与全部交互（检索/筛选、网口详情、ARP/路由/防火墙/端口说明表、防火墙中文说明、诊断下拉+动态表单+结果、CGroup 截断悬停、表格横向滚动），API 改为相对路径 `api/...`；Host Bridge `v:1`；无 alert/confirm/prompt。
 - 验收：TC-NET-016。
 
 ### M5 测试、文档与收尾
 
-- Go 单测（`server/*_test.go`）、`ui/` 自检（Node 桩脚本，如无 node 依赖可用 Go 跑静态检查）、测试记录回填、代码审核文档 `代码检查/src/server/...`；`doc_lint.py`/`doc_symbols.py` 通过；任务导航、进度记忆、符号规则表同步。
+- Go 单测（`server/{collect,diagnose,main,runtime}_test.go`）、前端自检 `scripts/ui_check.js`（零依赖 Node DOM 桩，已入库并接入 `make test`，无 node 时跳过并提示）、测试记录回填、代码审核文档 `代码检查/src/server/...`；`doc_lint.py`/`doc_symbols.py` 通过；任务导航、进度记忆、符号规则表同步。
 - 验收：TC-NET-017。
 
 ## 风险与对策
@@ -59,8 +59,8 @@
 | 风险 | 对策 |
 | --- | --- |
 | 交叉架构 ss/ethtool 依赖 glibc 版本高于板端 | `fetch-tools.sh` 记录 NEEDED 闭包与最高 GLIBC 版本要求；排除系统基础库；上板前本地 qemu-user 冒烟；核对失败时按板端实际 libc 换用匹配构建 |
-| 板端 iproute2/iptables 输出格式差异 | 采集优先 `ip -j` JSON，失败回退 `ip -o`/文本；parse 用宽松规则并单测夹具覆盖 |
+| 板端 iproute2/iptables 输出格式差异 | 采集优先 `ip -j` JSON，失败回退 `ip -o`/文本（**已实施**：`collectInterfaces` 回退 `ip -o addr/link`，`collectRoutes` 回退 `ip -o route`；`ip -j -s neigh` 失败回退 `arp -n`）；parse 用宽松规则并单测夹具覆盖（`TestCollectInterfacesFallbackText`/`TestCollectRoutesFallbackText`） |
 | 诊断命令注入/路径穿越 | tool 白名单 + 参数校验（IP/域名/端口/网口名列存在性）+ `exec.CommandContext` 直传 argv，不走 shell |
-| 非 root 运行/权限不足 | iptables/ss 权限不足返回 `PERMISSION_DENIED` 与提示；以 root 为正式运行方式（manifest 申请 root） |
+| 非 root 运行/权限不足 | `/api/firewall` 执行失败统一返回 500 `PERMISSION_DENIED` 与 root 提示；`/api/ports` 主命令失败先降级 `ss -tunapiem`，仍失败返回 500 `UPSTREAM_ERROR`；以 root 为正式运行方式（manifest 申请 root） |
 | 随包二进制缺失 | 回退系统 PATH；两者皆缺时接口降级提示不崩溃；`pack` 仍拒绝占位 `bin/server` |
 | 长列表/长文本撑破页面 | 表格容器横向滚动，长文本换行，CGroup 截断悬停（demo 已验证） |

@@ -125,7 +125,8 @@ git 提交：必须用户允许或主动退出，禁止自动提交；内容多�
 const defaultPort = "18090"
 
 // newHandler 构建服务应用的 HTTP 处理器：
-// /api/hello 返回收到的 ffos 模拟身份头与路径；其余路径从 uiDir 提供静态资源。
+// /api/{health,overview,interfaces,arp,routes,firewall,ports,diagnose} 提供只读网络数据与诊断；
+// 其余路径从 uiDir 提供静态资源。
 // 参数 uiDir 为前端目录（相对应用工作目录）；返回 http.Handler。
 func newHandler(uiDir string) http.Handler {
 ```
@@ -141,10 +142,11 @@ func newHandler(uiDir string) http.Handler {
 以现有 `Makefile` 为唯一命令入口（Linux/bash，Go 1.22 模块，当前工具链 go1.25.1，`CGO_ENABLED=0`）：
 
 - `make build`：`CGO_ENABLED=0 go build -trimpath -o bin/server ./server`
-- `make test`：`CGO_ENABLED=0 go test ./...`
+- `make test`：`CGO_ENABLED=0 go test ./...`，本机有 `node` 时再跑 `scripts/ui_check.js`（前端零依赖 DOM 桩自检，无 node 时跳过）
 - `make fetch-tools`：下载并解包随包 ss/ethtool（amd64/arm64）到 `third_party/tools/v1/linux-<arch>/`
 - `make pack`：先 `make build`，再 `scripts/pack-app.sh . dist/$(APP_ID).opkg`（`scripts/pack-app.sh` 需要 `python3` 解析 `manifest.json`；`bin/server` 未构建时拒绝打包）
-- `make clean`：删除 `bin` 与 `dist`
+- `make clean`：删除 `bin`、`dist`、`lib`、`third_party`、`.tmp`
+- 跨架构：`make build-linux-{amd64,arm64}` / `make pack-linux-{amd64,arm64}`（隔离目录 `build/linux-<arch>/`）；`scripts/prepare-sysroot-arm64.sh` 准备 qemu 冒烟用 sysroot（`.tmp/sysroot-arm64/`）
 - 本地调试：`ffos-app dev . --listen 127.0.0.1:18090`；应用校验：`ffos-app validate .`（本机当前未安装 `ffos-app` 时跳过）
 - 文档自检：`python3 tools/doc_kit/doc_lint.py`；符号校验：`python3 tools/doc_kit/doc_symbols.py`
 
@@ -160,13 +162,14 @@ func newHandler(uiDir string) http.Handler {
 - 版本号位置：`manifest.json` 的 `version`（当前 `0.1.0`）。
 - 更新说明位置：项目根 `CHANGELOG.md`（已创建，含 `0.1.0` 初始条目），按版本倒序记录日期、版本号与变更要点。
 - 一次 git 提交内版本只升一次；只有应用代码或配置修改才升版本；升版本前必须向用户确认。
-- 应用标识：`manifest.json` 的 `id`/`name` 为 `com.ffos.net-tools`/`网络工具`，`go.mod` 模块名为 `example.com/ffos-net-tools`，`Makefile` 的 `APP_ID` 为 `com.ffos.net-tools`，`ui/app.js` 的 `APP_ID` 同步；当前工程仍为独立应用模板骨架，业务功能待后续任务实现。
+- 应用标识：`manifest.json` 的 `id`/`name` 为 `com.ffos.net-tools`/`网络工具`（`schemaVersion: 2` + `permissions: ["root"]`），`go.mod` 模块名为 `example.com/ffos-net-tools`，`Makefile` 的 `APP_ID` 为 `com.ffos.net-tools`；前端 `ui/app.js` 无 `APP_ID` 常量，Host Bridge 消息里的 `appId` 为 `'com.ffos.net-tools'`（`initBridge` 内硬编码）。
+- 当前状态：TASK-001 已实现只读网络查看与诊断应用（7 页签、9 诊断工具、随包 ss/ethtool、root 权限）；`app-key.json` 已由平台方签发（gitignore，不入库），打包时存在则打入包根。
 
 ## 平台执行规范
 
 - 平台：Linux / bash。命令用 bash，路径用 `/`，脚本 shebang 用 `#!/usr/bin/env bash` 或 `#!/bin/sh`；不写 PowerShell / Windows 分支。
 - Python 文档工具统一用 `python3` 执行。
-- 暂按本机 Linux 构建（`make build/test/pack`）；尚未配置交叉编译目标。后续需要 ffos 目标板构建时按「参数化脚本 + 文档」补充：工具链路径只出现在命令行、不写进构建文件，构建目录按平台名隔离，产物核对架构/动态库/GLIBC 版本并优先本地 qemu-user 验证。
+- 交叉编译已配置：`make build-linux-{amd64,arm64}` / `make pack-linux-{amd64,arm64}` 用 `GOOS=linux GOARCH=<arch> CGO_ENABLED=0` 构建到隔离目录 `build/linux-<arch>/`（不覆盖本机 `bin/`），随包 `ss`/`ethtool` 取自 `third_party/tools/v1/linux-<arch>/`；产物核对架构/动态库/GLIBC 版本，arm64 优先用 `scripts/prepare-sysroot-arm64.sh` + `qemu-aarch64-static` 本地冒烟（工具链参数只出现在命令行，不写进构建文件）。
 - 工作目录按应用安装目录对待，前端资源用相对路径加载。
 - 新任务工作方式：任何新任务（需求澄清、新特性、改行为、做计划）先走 `superpowers:brainstorming` 再动手；简单问题直接回答，日常任务按 doc-kit 流程（`doc-kit-task` / `doc-kit-plan` 等）执行。
 
@@ -174,5 +177,5 @@ func newHandler(uiDir string) http.Handler {
 
 - 本地开发/调试数据放 `.ffos-dev/`（已在 `.gitignore`；dev 默认 `.ffos-dev/data`、`.ffos-dev/config`、`.ffos-dev/run/app.sock`）。
 - 系统临时文件用 `/tmp`，不往仓库里放其它临时文件。
-- 构建产物 `bin/`、`lib/`、`third_party/`、`dist/`、`build/`、`*.opkg`、`app-key.json` 已在 `.gitignore`，不得提交；`bin/` 由 `make fetch-tools && make build` 生成。
+- 构建产物 `bin/`、`lib/`、`third_party/`、`dist/`、`build/`、`.tmp/`、`.ffos-dev/`、`*.opkg`、`app-key.json` 已在 `.gitignore`，不得提交；`bin/` 由 `make fetch-tools && make build` 生成。
 <!-- doc-kit:conventions end -->
