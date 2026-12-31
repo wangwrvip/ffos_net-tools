@@ -33,8 +33,8 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
-# 读取 manifest 中决定打包白名单的字段：图标路径、服务可执行文件与是否静态应用。
-# 输出三行：icon 路径、service.command[0]（静态应用为空行）、1/0（是否静态应用）。
+# 读取 manifest 中决定打包白名单的字段：图标路径、服务可执行文件、是否静态应用与入口类型。
+# 输出四行：icon 路径、service.command[0]（静态应用为空行）、1/0（是否静态应用）、entry.type（缺省为空行）。
 manifest_info="$(
   python3 - "$APP_DIR/manifest.json" <<'PY'
 import json
@@ -79,25 +79,42 @@ if service is not None:
     if not isinstance(command, list) or not command:
         fail("manifest.service.command 必须是非空数组")
     service_exec = checked_rel(command[0], "service.command[0]")
+entry = manifest.get("entry")
+entry_type = ""
+if entry is not None:
+    if not isinstance(entry, dict):
+        fail("manifest.entry 必须是对象")
+    entry_type = entry.get("type") or ""
+    if not isinstance(entry_type, str):
+        fail("manifest.entry.type 必须是字符串")
 print(icon)
 print(service_exec)
 print("1" if service is None else "0")
+print(entry_type)
 PY
 )" || exit 1
 
-# 从 python 输出提取三个字段（字段值已禁止换行，按行读取安全）。
+# 从 python 输出提取四个字段（字段值已禁止换行，按行读取安全）。
 ICON="$(printf '%s\n' "$manifest_info" | sed -n '1p')"
 SERVICE_EXEC="$(printf '%s\n' "$manifest_info" | sed -n '2p')"
 IS_STATIC="$(printf '%s\n' "$manifest_info" | sed -n '3p')"
+ENTRY_TYPE="$(printf '%s\n' "$manifest_info" | sed -n '4p')"
 
 # 校验白名单中的必需文件；缺失或仍为占位脚本时拒绝打包。
 if [ ! -f "$APP_DIR/$ICON" ]; then
   echo "错误：缺少图标文件 $ICON（manifest.icon 指向的路径）" >&2
   exit 1
 fi
-if [ "$IS_STATIC" = "1" ] && [ ! -f "$APP_DIR/ui/index.html" ]; then
-  echo "错误：静态应用缺少 ui/index.html" >&2
-  exit 1
+# 前端入口校验：静态应用与 iframe 入口（含服务型 iframe 应用）都必须有 ui/index.html，
+# 否则打出的包 iframe 空白/无页面；与 CLAUDE.md/AGENTS.md 硬约束一致。
+if [ ! -f "$APP_DIR/ui/index.html" ]; then
+  if [ "$IS_STATIC" = "1" ]; then
+    echo "错误：静态应用缺少 ui/index.html" >&2
+    exit 1
+  elif [ "$ENTRY_TYPE" = "iframe" ]; then
+    echo "错误：iframe 应用缺少 ui/index.html（manifest.entry.type=iframe 需要前端入口）" >&2
+    exit 1
+  fi
 fi
 if [ -n "$SERVICE_EXEC" ]; then
   if [ ! -f "$APP_DIR/$SERVICE_EXEC" ]; then
