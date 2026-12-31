@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // ipAddrJSON 是测试用 `ip -j addr` 桩输出：含一个带 IPv4 地址的 eth0 与一个无地址的 lo。
@@ -136,7 +140,7 @@ func TestDiagnoseTimeout(t *testing.T) {
 		return "partial output before timeout", "", ctx.Err()
 	}
 	defer func() { runToolCmd = old }()
-	res := runDiagnose(DiagnoseRequest{Tool: "ping", Target: "1.1.1.1"})
+	res := runDiagnose(nil, DiagnoseRequest{Tool: "ping", Target: "1.1.1.1"})
 	if res.OK || res.Error != "超时" || !strings.Contains(res.Summary, "执行超时") {
 		t.Fatalf("res = %+v", res)
 	}
@@ -185,7 +189,7 @@ func TestDiagnoseToolMissingRunDiagnose(t *testing.T) {
 	}
 	defer os.Chdir(oldWd)
 	// traceroute 不在 PATH 且无随包 bin/，toolAvailable 为 false。
-	res := runDiagnose(DiagnoseRequest{Tool: "traceroute", Target: "1.1.1.1"})
+	res := runDiagnose(nil, DiagnoseRequest{Tool: "traceroute", Target: "1.1.1.1"})
 	if res.OK || res.Error != "工具未安装：traceroute" || !strings.Contains(res.Summary, "未安装") {
 		t.Fatalf("res = %+v", res)
 	}
@@ -202,11 +206,11 @@ func TestBuildToolArgsIface(t *testing.T) {
 		{"arping", DiagnoseRequest{Tool: "arping", Target: "1.1.1.1", Iface: "eth0"}, "arping -c 2 -w 2 -I eth0 1.1.1.1"},
 		{"mtr", DiagnoseRequest{Tool: "mtr", Target: "1.1.1.1", Iface: "eth0"}, "mtr -r -n -c 2 -I eth0 1.1.1.1"},
 		{"traceroute", DiagnoseRequest{Tool: "traceroute", Target: "1.1.1.1", Iface: "eth0"}, "traceroute -n -m 20 -i eth0 1.1.1.1"},
-		{"dig-no-iface", DiagnoseRequest{Tool: "dig", Target: "example.com"}, "dig +short example.com"},
-		{"dig-dns", DiagnoseRequest{Tool: "dig", Target: "example.com", DNS: "1.1.1.1"}, "dig +short @1.1.1.1 example.com"},
-		{"dig-iface", DiagnoseRequest{Tool: "dig", Target: "example.com", DNS: "1.1.1.1", Iface: "eth0"}, "dig +short -b 10.0.0.5 @1.1.1.1 example.com"},
+		{"dig-no-iface", DiagnoseRequest{Tool: "dig", Target: "example.com"}, "dig +noall +comments +answer example.com"},
+		{"dig-dns", DiagnoseRequest{Tool: "dig", Target: "example.com", DNS: "1.1.1.1"}, "dig +noall +comments +answer @1.1.1.1 example.com"},
+		{"dig-iface", DiagnoseRequest{Tool: "dig", Target: "example.com", DNS: "1.1.1.1", Iface: "eth0"}, "dig +noall +comments +answer -b 10.0.0.5 @1.1.1.1 example.com"},
 		{"nc-iface", DiagnoseRequest{Tool: "nc", Target: "1.1.1.1", Port: "22", Iface: "eth0"}, "nc -v -w 2 -s 10.0.0.5 1.1.1.1 22"},
-		{"curl", DiagnoseRequest{Tool: "curl", URL: "https://example.com", Iface: "eth0"}, "curl -sS -m 3 -o /dev/null -w HTTP %{http_code} connect=%{time_connect}s total=%{time_total}s --interface eth0 https://example.com"},
+		{"curl", DiagnoseRequest{Tool: "curl", URL: "https://example.com", Iface: "eth0"}, "curl -sS -f -m 3 -o /dev/null -w HTTP %{http_code} connect=%{time_connect}s total=%{time_total}s --interface eth0 https://example.com"},
 		{"tcping", DiagnoseRequest{Tool: "tcping", Target: "1.1.1.1", Port: "22", Iface: "eth0"}, ""},
 	}
 	stubIfaceSource(t, ipAddrJSON, nil)
@@ -233,7 +237,7 @@ func TestBuildToolArgsIfaceSourceFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dig err = %v", err)
 	}
-	if got := strings.Join(append([]string{name}, args...), " "); got != "dig +short example.com" {
+	if got := strings.Join(append([]string{name}, args...), " "); got != "dig +noall +comments +answer example.com" {
 		t.Fatalf("dig 解析失败 args = %q", got)
 	}
 	// nc：同样不附加 -s。
@@ -309,7 +313,7 @@ func TestRunDiagnoseTruncatesOutput(t *testing.T) {
 		return b.String(), "", nil
 	}
 	defer func() { runToolCmd = old }()
-	res := runDiagnose(DiagnoseRequest{Tool: "ping", Target: "1.1.1.1"})
+	res := runDiagnose(nil, DiagnoseRequest{Tool: "ping", Target: "1.1.1.1"})
 	if len(res.Raw) > maxDiagnoseRawBytes || !strings.Contains(res.Raw, "已截断") {
 		t.Fatalf("raw len = %d, missing truncation", len(res.Raw))
 	}
@@ -326,7 +330,7 @@ func TestRunDiagnoseTruncatesOutput(t *testing.T) {
 	runToolCmd = func(ctx context.Context, name string, args ...string) (string, string, error) {
 		return "short output", "", nil
 	}
-	res = runDiagnose(DiagnoseRequest{Tool: "ping", Target: "1.1.1.1"})
+	res = runDiagnose(nil, DiagnoseRequest{Tool: "ping", Target: "1.1.1.1"})
 	if res.Raw != "short output" {
 		t.Fatalf("raw = %q", res.Raw)
 	}
@@ -344,7 +348,7 @@ func TestDigRunWithIface(t *testing.T) {
 			}
 		case "dig":
 			gotArgs = append([]string(nil), args...)
-			return "1.2.3.4\n5.6.7.8", "", nil
+			return ";; Got answer:\n;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; ANSWER SECTION:\nexample.com.\t60\tIN\tA\t10.0.0.5\nexample.com.\t60\tIN\tA\t10.0.0.6\n", "", nil
 		}
 		return "", "", errToolMissing
 	}
@@ -353,11 +357,227 @@ func TestDigRunWithIface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := runDiagnose(req)
+	res := runDiagnose(nil, req)
 	if !res.OK || !strings.Contains(res.Summary, "2 条结果") {
 		t.Fatalf("res = %+v", res)
 	}
-	if got := strings.Join(gotArgs, " "); got != "+short -b 10.0.0.5 example.com" {
+	if got := strings.Join(gotArgs, " "); got != "+noall +comments +answer -b 10.0.0.5 example.com" {
 		t.Fatalf("dig args = %q", got)
+	}
+}
+
+// TestValidateDiagnoseTargetIPv6AndPort 验证 P2-4：接受 IPv6 字面量（含 %网口 作用域），拒绝 +22 等非纯数字端口。
+func TestValidateDiagnoseTargetIPv6AndPort(t *testing.T) {
+	valid := []url.Values{
+		{"tool": {"ping"}, "target": {"2001:db8::1"}},
+		{"tool": {"ping"}, "target": {"fe80::1%eth0"}},
+		{"tool": {"ping"}, "target": {"example.com"}},
+		{"tool": {"tcping"}, "target": {"2001:db8::1"}, "port": {"443"}},
+		{"tool": {"dig"}, "target": {"example.com"}, "dns": {"2001:4860:4860::8888"}},
+	}
+	for _, q := range valid {
+		if _, err := validateDiagnose(q, nil); err != nil {
+			t.Errorf("应通过：%v -> %v", q, err)
+		}
+	}
+	// 端口 022 归一化为 22（避免原样拼入 argv）。
+	if req, err := validateDiagnose(url.Values{"tool": {"tcping"}, "target": {"1.1.1.1"}, "port": {"022"}}, nil); err != nil || req.Port != "22" {
+		t.Errorf("port 022 -> req=%+v err=%v", req, err)
+	}
+	invalid := []url.Values{
+		{"tool": {"tcping"}, "target": {"1.1.1.1"}, "port": {"+22"}},
+		{"tool": {"tcping"}, "target": {"1.1.1.1"}, "port": {"-1"}},
+		{"tool": {"tcping"}, "target": {"1.1.1.1"}, "port": {"2 2"}},
+		{"tool": {"tcping"}, "target": {"1.1.1.1"}, "port": {"22a"}},
+		{"tool": {"tcping"}, "target": {"1.1.1.1"}, "port": {"0"}},
+		{"tool": {"ping"}, "target": {"fe80::1%eth 0"}},
+		{"tool": {"ping"}, "target": {"fe80::1%eth0;id"}},
+		{"tool": {"ping"}, "target": {"2001:db8::1/64"}},
+		{"tool": {"ping"}, "target": {"-c"}},
+	}
+	for _, q := range invalid {
+		if _, err := validateDiagnose(q, nil); err == nil {
+			t.Errorf("应拒绝：%v", q)
+		}
+	}
+}
+
+// TestDiagnoseToolVerdicts 验证 P2-3/P2-5：各工具 ok 判定按工具语义（curl 状态码、mtr 末跳、tracepath/traceroute 到达、
+// arping 响应数、nc 退出码+文案、dig 状态行）。
+func TestDiagnoseToolVerdicts(t *testing.T) {
+	type tc struct {
+		name    string
+		req     DiagnoseRequest
+		out     string
+		errOut  string
+		runErr  error
+		wantOK  bool
+		wantSub string
+	}
+	cases := []tc{
+		{"curl-200", DiagnoseRequest{Tool: "curl", URL: "http://x/"}, "HTTP 200 connect=0.001s total=0.002s", "", nil, true, "状态码 200"},
+		{"curl-302", DiagnoseRequest{Tool: "curl", URL: "http://x/"}, "HTTP 302 connect=0.001s total=0.002s", "", nil, true, "状态码 302"},
+		{"curl-404-f", DiagnoseRequest{Tool: "curl", URL: "http://x/"}, "HTTP 404 connect=0.001s total=0.002s", "curl: (22) The requested URL returned error: 404", errors.New("exit status 22"), false, "状态码 404"},
+		{"curl-500", DiagnoseRequest{Tool: "curl", URL: "http://x/"}, "HTTP 500 connect=0.001s total=0.002s", "", errors.New("exit status 22"), false, "状态码 500"},
+		{"curl-199", DiagnoseRequest{Tool: "curl", URL: "http://x/"}, "HTTP 199 connect=0.001s total=0.002s", "", nil, false, "状态码 199"},
+		{"curl-000", DiagnoseRequest{Tool: "curl", URL: "http://x/"}, "HTTP 000 connect=0.000s total=0.000s", "curl: (7) Failed to connect", errors.New("exit status 7"), false, "未获取到状态码"},
+		{"arping-iputils-ok", DiagnoseRequest{Tool: "arping", Target: "10.0.0.1"}, "ARPING 10.0.0.1\nReceived 2 response(s)\n", "", nil, true, "ARP 响应正常"},
+		{"arping-iputils-zero", DiagnoseRequest{Tool: "arping", Target: "10.0.0.1"}, "Received 0 response(s)\n", "", errors.New("exit status 1"), false, "无 ARP 响应"},
+		{"arping-busybox-ok", DiagnoseRequest{Tool: "arping", Target: "10.0.0.1"}, "2 packets received\n", "", nil, true, "ARP 响应正常"},
+		{"arping-busybox-zero", DiagnoseRequest{Tool: "arping", Target: "10.0.0.1"}, "0 packets received\n", "", errors.New("exit status 1"), false, "无 ARP 响应"},
+		{"arping-not-arpable", DiagnoseRequest{Tool: "arping", Target: "127.0.0.1"}, "", "Interface \"lo\" is not ARPable\n", errors.New("exit status 2"), false, "不支持 ARP"},
+		{"mtr-reached", DiagnoseRequest{Tool: "mtr", Target: "127.0.0.1"}, "HOST: ubuntu    Loss% Snt Last\n  1.|-- 127.0.0.1   0.0%  1  0.0\n", "", nil, true, "末跳到达目标"},
+		{"mtr-unreached", DiagnoseRequest{Tool: "mtr", Target: "192.0.2.1"}, "HOST: ubuntu    Loss% Snt Last\n  1.|-- ???  100.0  1  0.0\n  2.|-- 192.168.100.2  0.0%  1  0.2\n  3.|-- ???  100.0  1  0.0\n", "", nil, false, "目标不可达"},
+		{"mtr-other-host", DiagnoseRequest{Tool: "mtr", Target: "192.0.2.1"}, "HOST: ubuntu    Loss% Snt Last\n  1.|-- 192.0.2.99  0.0%  1  0.2\n", "", nil, false, "目标不可达"},
+		{"tracepath-reached", DiagnoseRequest{Tool: "tracepath", Target: "127.0.0.1"}, " 1:  127.0.0.1  0.031ms reached\n     Resume: pmtu 65535 hops 1 back 1\n", "", nil, true, "路径到达目标"},
+		{"tracepath-unreached", DiagnoseRequest{Tool: "tracepath", Target: "192.0.2.1"}, " 1:  no reply\n 2:  192.168.100.2  0.592ms\n 3:  no reply\n     Too many hops: pmtu 1492\n", "", nil, false, "未到达目标"},
+		{"traceroute-reached", DiagnoseRequest{Tool: "traceroute", Target: "10.0.0.1"}, "traceroute to 10.0.0.1 (10.0.0.1), 20 hops max\n 1  10.0.0.1  0.1 ms  0.1 ms  0.1 ms\n", "", nil, true, "路径到达目标"},
+		{"traceroute-unreached", DiagnoseRequest{Tool: "traceroute", Target: "192.0.2.1"}, "traceroute to 192.0.2.1 (192.0.2.1), 20 hops max\n 1  * * *\n 2  192.168.100.2  0.5 ms\n 3  * * *\n", "", nil, false, "未到达目标"},
+		{"nc-ok", DiagnoseRequest{Tool: "nc", Target: "1.1.1.1", Port: "22"}, "", "Connection to 1.1.1.1 22 port [tcp/ssh] succeeded!", nil, true, "端口可连接"},
+		{"nc-fail", DiagnoseRequest{Tool: "nc", Target: "127.0.0.1", Port: "1"}, "", "nc: connect to 127.0.0.1 port 1 (tcp) failed: Connection refused", errors.New("exit status 1"), false, "端口不可连接"},
+		{"nc-fail-connected-text", DiagnoseRequest{Tool: "nc", Target: "127.0.0.1", Port: "1"}, "", "Connected? no", errors.New("exit status 1"), false, "端口不可连接"},
+		{"dig-noerror-answers", DiagnoseRequest{Tool: "dig", Target: "example.com"}, ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; ANSWER SECTION:\nexample.com.\t60\tIN\tA\t10.0.0.5\nexample.com.\t60\tIN\tA\t10.0.0.6\n", "", nil, true, "返回 2 条结果"},
+		{"dig-noerror-empty", DiagnoseRequest{Tool: "dig", Target: "example.com"}, ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; ANSWER SECTION:\n", "", nil, true, "返回 0 条结果"},
+		{"dig-nxdomain", DiagnoseRequest{Tool: "dig", Target: "nope.example.com"}, ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n", "", nil, false, "NXDOMAIN"},
+		{"dig-servfail", DiagnoseRequest{Tool: "dig", Target: "example.com"}, ";; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 1\n", "", nil, false, "SERVFAIL"},
+		{"dig-no-status", DiagnoseRequest{Tool: "dig", Target: "example.com"}, ";; communications error to 1.1.1.1#53: timed out\n;; no servers could be reached\n", "", errors.New("exit status 9"), false, "DNS 解析失败"},
+	}
+	// traceroute 在部分测试机上未安装：临时提供一个假的 traceroute 可执行文件供 toolAvailable 通过
+	// （实际执行仍由 runToolCmd 桩接管）。切换到临时工作目录避免命中工程内随包 bin/。
+	fakeDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(fakeDir, "bin"), 0o755)
+	_ = os.WriteFile(filepath.Join(fakeDir, "bin", "traceroute"), []byte("#!/bin/sh\n"), 0o755)
+	oldWd, _ := os.Getwd()
+	if err := os.Chdir(fakeDir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(oldWd)
+	for _, c := range cases {
+		old := runToolCmd
+		runToolCmd = func(ctx context.Context, name string, args ...string) (string, string, error) {
+			if name == "ip" {
+				return ipAddrJSON, "", nil
+			}
+			return c.out, c.errOut, c.runErr
+		}
+		res := runDiagnose(nil, c.req)
+		runToolCmd = old
+		if res.OK != c.wantOK || !strings.Contains(res.Summary, c.wantSub) {
+			t.Errorf("%s: ok=%v summary=%q, want ok=%v sub=%q", c.name, res.OK, res.Summary, c.wantOK, c.wantSub)
+		}
+	}
+}
+
+// TestRunDiagnoseCanceledContext 验证 P3-10：请求上下文取消时子进程被终止并返回 ok=false/error=已取消。
+func TestRunDiagnoseCanceledContext(t *testing.T) {
+	old := runToolCmd
+	started := make(chan struct{})
+	runToolCmd = func(ctx context.Context, name string, args ...string) (string, string, error) {
+		close(started)
+		<-ctx.Done()
+		return "partial", "", ctx.Err()
+	}
+	defer func() { runToolCmd = old }()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+	res := runDiagnose(ctx, DiagnoseRequest{Tool: "ping", Target: "1.1.1.1"})
+	if res.OK || res.Error != "已取消" || !strings.Contains(res.Summary, "取消") {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+// TestTruncateOutputBoundary 验证 P3-9：limit 1..200 遍历下结果长度永不超过 limit 且为合法 UTF-8（含尾部保留）。
+func TestTruncateOutputBoundary(t *testing.T) {
+	samples := []string{
+		strings.Repeat("中文输出测试", 500),
+		strings.Repeat("abcdefghij", 100),
+		strings.Repeat("中", 300) + "TAIL-STATS",
+	}
+	for _, s := range samples {
+		for limit := 1; limit <= 200; limit++ {
+			got := truncateOutput(s, limit)
+			if len(got) > limit {
+				t.Fatalf("limit %d: len=%d > limit (sample %q...)", limit, len(got), s[:12])
+			}
+			if !utf8.ValidString(got) {
+				t.Fatalf("limit %d: invalid UTF-8", limit)
+			}
+			if limit >= 60 && !strings.HasSuffix(got, "TAIL-STATS") && strings.HasSuffix(s, "TAIL-STATS") {
+				t.Fatalf("limit %d: 尾部统计行丢失: %q", limit, got)
+			}
+		}
+	}
+}
+
+// TestToolEnv 验证 P3-11：toolEnv 对随包二进制追加 LD_LIBRARY_PATH=<abs ./lib>（并保留原值在后），非随包沿用当前环境。
+func TestToolEnv(t *testing.T) {
+	t.Setenv("LD_LIBRARY_PATH", "/old/lib")
+	env := toolEnv(true)
+	found := ""
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "LD_LIBRARY_PATH=") {
+			found = kv
+		}
+	}
+	if !strings.HasSuffix(found, "/lib:/old/lib") || strings.Contains(found, "LD_LIBRARY_PATH=./") == false && !strings.HasPrefix(found, "LD_LIBRARY_PATH=/") {
+		t.Fatalf("bundled env LD_LIBRARY_PATH = %q", found)
+	}
+	// 非随包：原样返回当前环境。
+	sys := toolEnv(false)
+	if len(sys) != len(os.Environ()) {
+		t.Fatalf("non-bundled env len=%d", len(sys))
+	}
+}
+
+// TestDoTCPBind 验证 P3-11：doTCPBind 对监听端口返回可连接、对关闭端口返回不可连接，ctx 取消时立即失败。
+func TestDoTCPBind(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	if res := doTCPBind(context.Background(), "127.0.0.1", port, ""); !res.Reachable {
+		t.Fatalf("reachable port res = %+v", res)
+	}
+	// 关闭端口：先关掉监听再连接。
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedPort := strconv.Itoa(ln2.Addr().(*net.TCPAddr).Port)
+	ln2.Close()
+	if res := doTCPBind(context.Background(), "127.0.0.1", closedPort, ""); res.Reachable {
+		t.Fatalf("closed port res = %+v", res)
+	}
+	// 已取消的上下文：DialContext 立即返回失败。
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if res := doTCPBind(ctx, "127.0.0.1", port, ""); res.Reachable {
+		t.Fatalf("canceled ctx res = %+v", res)
+	}
+}
+
+// TestDriverNameUsesSysNetRoot 验证 P3-6：driverName 走 sysNetRoot 测试接缝。
+func TestDriverNameUsesSysNetRoot(t *testing.T) {
+	sysDir := t.TempDir()
+	devDir := filepath.Join(sysDir, "eth0", "device")
+	if err := os.MkdirAll(devDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/sys/bus/pci/drivers/e1000e", filepath.Join(devDir, "driver")); err != nil {
+		t.Fatal(err)
+	}
+	oldSys := sysNetRoot
+	sysNetRoot = sysDir
+	t.Cleanup(func() { sysNetRoot = oldSys })
+	if got := driverName("eth0"); got != "e1000e" {
+		t.Fatalf("driverName = %q, want e1000e", got)
+	}
+	if got := driverName("missing"); got != "" {
+		t.Fatalf("driverName missing = %q", got)
 	}
 }

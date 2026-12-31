@@ -195,9 +195,10 @@ func cleanSpeed(v string) string {
 	return v
 }
 
-// driverName 从 /sys/class/net/<iface>/device/driver 符号链接取驱动名，失败返回空。
+// driverName 从 <sysNetRoot>/<iface>/device/driver 符号链接取驱动名，失败返回空。
+// 走 sysNetRoot 测试接缝（与 sysNet/enrichIfaces 的其它 sysfs 读取一致），单测可指向临时目录。
 func driverName(iface string) string {
-	target, err := os.Readlink(filepath.Join("/sys/class/net", iface, "device", "driver"))
+	target, err := os.Readlink(filepath.Join(sysNetRoot, iface, "device", "driver"))
 	if err != nil {
 		return ""
 	}

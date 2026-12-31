@@ -374,3 +374,113 @@ func TestOpenListenerTCPLoopback(t *testing.T) {
 		t.Fatalf("listen ip = %v, want 127.0.0.1", addr.IP)
 	}
 }
+
+// TestOverviewCollectsRoutesOnce 验证 P3-7：/api/overview 只采集一次路由（不再重复调用 collectRoutes）。
+func TestOverviewCollectsRoutesOnce(t *testing.T) {
+	old := runToolCmd
+	routeCalls := 0
+	runToolCmd = func(ctx context.Context, name string, args ...string) (string, string, error) {
+		key := name + " " + strings.Join(args, " ")
+		switch {
+		case strings.HasPrefix(key, "ip -j -s -d route"):
+			routeCalls++
+			return `[{"dst":"default","gateway":"10.0.0.1","dev":"eth0","protocol":"static"}]`, "", nil
+		case strings.HasPrefix(key, "ip -j -s -d -6 route"):
+			return `[]`, "", nil
+		case strings.HasPrefix(key, "ip -j addr"):
+			return `[{"ifindex":2,"ifname":"eth0","flags":["UP"],"mtu":1500,"operstate":"UP","address":"aa:bb:cc:dd:ee:ff","addr_info":[]}]`, "", nil
+		case strings.HasPrefix(key, "ip rule"):
+			return "0:\tfrom all lookup local\n", "", nil
+		case strings.HasPrefix(key, "iptables -S"):
+			return "-P INPUT ACCEPT\n", "", nil
+		}
+		return "", "", errToolMissing
+	}
+	defer func() { runToolCmd = old }()
+	srv := httptest.NewServer(newHandler(t.TempDir()))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/api/overview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body["defaultGateway"] != "10.0.0.1" {
+		t.Fatalf("defaultGateway = %v", body["defaultGateway"])
+	}
+	if routes, ok := body["routes"].(map[string]any); !ok || routes["total"].(float64) != 1 {
+		t.Fatalf("routes = %v", body["routes"])
+	}
+	// 仅 1 次 ip -j route 调用（此前会调用两次）。
+	if routeCalls != 1 {
+		t.Fatalf("collectRoutes 调用 %d 次，want 1", routeCalls)
+	}
+}
+
+// TestJSONNoStoreAndServerTimeouts 验证 writeJSON 携带 Cache-Control: no-store，且 newHTTPServer 配置了 ReadHeaderTimeout。
+func TestJSONNoStoreAndServerTimeouts(t *testing.T) {
+	srv := httptest.NewServer(newHandler(t.TempDir()))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/api/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	s := newHTTPServer(http.NewServeMux())
+	if s.ReadHeaderTimeout <= 0 || s.IdleTimeout <= 0 {
+		t.Fatalf("server timeouts = %+v", s)
+	}
+}
+
+// TestDiagnoseConcurrencyCap 验证 P3-10：并发诊断达到上限后，超出请求返回 429 BUSY。
+func TestDiagnoseConcurrencyCap(t *testing.T) {
+	oldCap := diagnoseConcurrency
+	diagnoseConcurrency = 1
+	defer func() { diagnoseConcurrency = oldCap }()
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	old := runToolCmd
+	runToolCmd = func(ctx context.Context, name string, args ...string) (string, string, error) {
+		if name == "ip" {
+			return `[{"ifindex":2,"ifname":"eth0","flags":["UP"],"mtu":1500,"operstate":"UP","address":"aa:bb:cc:dd:ee:ff","addr_info":[]}]`, "", nil
+		}
+		if name == "ping" {
+			started <- struct{}{}
+			<-release
+			return "2 packets transmitted, 2 received, 0% packet loss\n", "", nil
+		}
+		return "", "", errToolMissing
+	}
+	defer func() { runToolCmd = old }()
+	srv := httptest.NewServer(newHandler(t.TempDir()))
+	defer srv.Close()
+	// 第一个诊断占住信号量。
+	done := make(chan int, 1)
+	go func() {
+		resp, err := http.Get(srv.URL + "/api/diagnose?tool=ping&target=1.1.1.1")
+		if err != nil {
+			done <- 0
+			return
+		}
+		resp.Body.Close()
+		done <- resp.StatusCode
+	}()
+	<-started
+	// 第二个请求立即返回 429 BUSY。
+	resp2, err := http.Get(srv.URL + "/api/diagnose?tool=ping&target=1.1.1.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	close(release)
+	<-done
+	if resp2.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second status = %d, want 429", resp2.StatusCode)
+	}
+}
