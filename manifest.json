@@ -1,11 +1,12 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "com.ffos.net-tools",
   "name": "网络工具",
   "version": "0.1.0",
-  "description": "网络工具 ffos 应用",
+  "description": "ffos 网络工具应用：只读查看网口、ARP、路由、iptables 防火墙与 TCP/UDP 端口，提供多种连通性诊断",
   "icon": "icon.svg",
   "trust": "trusted",
+  "permissions": ["root"],
   "entry": {
     "type": "iframe",
     "path": "/"

@@ -49,7 +49,27 @@
     "enabled": true
   },
   "flow": {
-    "modules": [],
+    "modules": [
+      {
+        "name": "net-tools",
+        "paths": [
+          "server/**",
+          "ui/**",
+          "scripts/**",
+          "bin/**",
+          "Makefile",
+          "manifest.json",
+          "go.mod",
+          "icon.svg",
+          "README.md",
+          "CLAUDE.md",
+          "AGENTS.md",
+          "CHANGELOG.md",
+          ".gitignore"
+        ],
+        "design": "详细设计/net-tools/README.md"
+      }
+    ],
     "test_paths": [
       "tests/**",
       "test/**",

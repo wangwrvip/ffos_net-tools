@@ -142,7 +142,8 @@ func newHandler(uiDir string) http.Handler {
 
 - `make build`：`CGO_ENABLED=0 go build -trimpath -o bin/server ./server`
 - `make test`：`CGO_ENABLED=0 go test ./...`
-- `make pack`：先 `make build`，再 `scripts/pack-app.sh . dist/$(APP_ID).opkg`（`scripts/pack-app.sh` 需要 `python3` 解析 `manifest.json`；`bin/server` 仍是占位脚本时拒绝打包）
+- `make fetch-tools`：下载并解包随包 ss/ethtool（amd64/arm64）到 `third_party/tools/v1/linux-<arch>/`
+- `make pack`：先 `make build`，再 `scripts/pack-app.sh . dist/$(APP_ID).opkg`（`scripts/pack-app.sh` 需要 `python3` 解析 `manifest.json`；`bin/server` 未构建时拒绝打包）
 - `make clean`：删除 `bin` 与 `dist`
 - 本地调试：`ffos-app dev . --listen 127.0.0.1:18090`；应用校验：`ffos-app validate .`（本机当前未安装 `ffos-app` 时跳过）
 - 文档自检：`python3 tools/doc_kit/doc_lint.py`；符号校验：`python3 tools/doc_kit/doc_symbols.py`
@@ -173,5 +174,5 @@ func newHandler(uiDir string) http.Handler {
 
 - 本地开发/调试数据放 `.ffos-dev/`（已在 `.gitignore`；dev 默认 `.ffos-dev/data`、`.ffos-dev/config`、`.ffos-dev/run/app.sock`）。
 - 系统临时文件用 `/tmp`，不往仓库里放其它临时文件。
-- 构建产物 `bin/*`、`dist/`、`*.opkg` 已在 `.gitignore`，不得提交；`bin/server` 目前为入库的占位脚本，执行 `make build` 后被真实二进制覆盖（`pack` 会拒绝打包仍是占位脚本的工程）。
+- 构建产物 `bin/`、`lib/`、`third_party/`、`dist/`、`build/`、`*.opkg`、`app-key.json` 已在 `.gitignore`，不得提交；`bin/` 由 `make fetch-tools && make build` 生成。
 <!-- doc-kit:conventions end -->

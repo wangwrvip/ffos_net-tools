@@ -112,6 +112,7 @@
 
 | 日期 | 模块 | 文档 | 回归测试 | 状态 |
 | --- | --- | --- | --- | --- |
+| 2026-12-31 | server/collect.go | [collect.go.md](src/server/collect.go.md) | `go test ./server`、`go vet ./server`、`gofmt -l server` 通过 | 已完成（无遗留） |
 
 行写法示例（把尖括号内容换成实际值）：
 

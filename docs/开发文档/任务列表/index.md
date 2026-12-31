@@ -2,8 +2,8 @@
 
 | 属性 | 值 |
 | --- | --- |
-| 当前版本 | <当前版本> |
-| 更新日期 | <YYYY-MM-DD> |
+| 当前版本 | 0.1.0 |
+| 更新日期 | 2026-12-31 |
 
 ## 命名与证据目录
 
@@ -26,21 +26,24 @@
 
 | 编号 | 标题 | 需求 | 设计 | 用例 | 审核 | 模块 | 状态 | 档位 | 文档 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| TASK-<序号> | <任务标题> | REQ-001 / — | <设计路径> | <用例路径> | <审核路径> | <模块> | <待开始 / 进行中 / 已完成> | tweak / native / full / hotfix | <计划路径> / — |
+| TASK-001 | ffos net-tools 网络工具应用（com.ffos.net-tools） | [需求分析/REQ-001-net-tools-应用.md](../需求分析/REQ-001-net-tools-应用.md) | [详细设计/net-tools/README.md](../详细设计/net-tools/README.md) | [详细设计/测试设计/用例/net-tools.md](../详细设计/测试设计/用例/net-tools.md) | 代码检查/src/server/collect.go.md | net-tools | 进行中 | full | [plans/TASK-001.md](plans/TASK-001.md) |
 
 关联列写相对文档根的纯文本路径；没有的写 `—`。若用 Markdown 链接，链接按本文件所在目录解析，用 `../` 指回文档根。纯重构 / 杂务的需求列写 `—`。
 
 ### 按实施顺序
 
-| 编号 | 标题 | 状态 | 文档 |
+| 编号 | 标题 | 状态 | 计划 |
 | --- | --- | --- | --- |
+| TASK-001 | ffos net-tools 网络工具应用（com.ffos.net-tools） | 进行中 | [plans/TASK-001.md](plans/TASK-001.md) |
 
 ### 按模块
 
 | 模块 | 编号 | 标题 | 状态 |
 | --- | --- | --- | --- |
+| net-tools | TASK-001 | ffos net-tools 网络工具应用（com.ffos.net-tools） | 进行中 |
 
 ### 按阶段
 
 | 阶段 | 编号 | 标题 | 状态 |
 | --- | --- | --- | --- |
+| 进行中 | TASK-001 | ffos net-tools 网络工具应用（com.ffos.net-tools） | 进行中 |

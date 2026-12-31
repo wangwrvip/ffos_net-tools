@@ -7,6 +7,11 @@
 # 退出码：0 成功；1 参数错误、清单/必需文件缺失、路径非法或打包失败。
 set -euo pipefail
 
+# 应用级扩展运行时：随包 ss/ethtool 由服务端按相对路径 bin/ 启动，不在 manifest 中声明。
+# bin/ 下 2 个可执行文件必须存在且可执行；lib/ 为随包依赖库。
+EXTRA_RUNTIME_BINS=(bin/ss bin/ethtool)
+EXTRA_RUNTIME_DIRS=(lib)
+
 if [ "$#" -ne 2 ]; then
   echo "用法：$0 <app-dir> <output.opkg>" >&2
   exit 1
@@ -104,6 +109,18 @@ if [ -n "$SERVICE_EXEC" ]; then
     exit 1
   fi
 fi
+for b in "${EXTRA_RUNTIME_BINS[@]}"; do
+  if [ ! -x "$APP_DIR/$b" ]; then
+    echo "错误：缺少随包工具 $b，请先执行 make fetch-tools && make build" >&2
+    exit 1
+  fi
+done
+for d in "${EXTRA_RUNTIME_DIRS[@]}"; do
+  if [ ! -d "$APP_DIR/$d" ]; then
+    echo "错误：缺少随包运行时目录 $d，请先执行 make fetch-tools && make build" >&2
+    exit 1
+  fi
+done
 
 OUT_DIR="$(dirname "$OUTPUT")"
 mkdir -p "$OUT_DIR"
@@ -140,6 +157,12 @@ OUT_ABS="$(cd "$OUT_DIR" && pwd)/$(basename "$OUTPUT")"
   if [ -n "$SERVICE_EXEC" ]; then
     add_entry "$SERVICE_EXEC"
   fi
+  for b in "${EXTRA_RUNTIME_BINS[@]}"; do
+    add_entry "$b"
+  done
+  for d in "${EXTRA_RUNTIME_DIRS[@]}"; do
+    add_entry "$d"
+  done
   # 白名单内再排除开发/测试残留：依赖目录、构建输出、旧包、测试脚本与系统垃圾文件。
   tar -czf "$OUT_ABS" \
     --exclude='.git' --exclude='node_modules' --exclude='dist' --exclude='.ffos-dev' \
