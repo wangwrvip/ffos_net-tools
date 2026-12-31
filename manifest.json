@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "com.ffos.net-tools",
+  "name": "网络工具",
+  "version": "0.1.0",
+  "description": "网络工具 ffos 应用",
+  "icon": "icon.svg",
+  "trust": "trusted",
+  "entry": {
+    "type": "iframe",
+    "path": "/"
+  },
+  "service": {
+    "command": [
+      "bin/server"
+    ],
+    "upstream": {
+      "kind": "unix"
+    }
+  }
+}
