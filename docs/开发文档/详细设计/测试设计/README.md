@@ -34,8 +34,8 @@
 
 ## 通过准则
 
-- 单元测试：`CGO_ENABLED=0 go test ./server` 全部 PASS（当前 34 个 Go 测试函数）；`go vet ./...` 无输出；`gofmt -l server` 无输出。
-- 前端自检：`node scripts/ui_check.js` 全部断言通过（当前 65 条）。
+- 单元测试：`CGO_ENABLED=0 go test ./server` 全部 PASS（当前 45 个 Go 测试函数）；`go vet ./...` 无输出；`gofmt -l server` 无输出。
+- 前端自检：`node scripts/ui_check.js` 全部断言通过（当前 92 条）。
 - 文档：`python3 tools/doc_kit/doc_lint.py` 0 error / 0 warning；`python3 tools/doc_kit/doc_symbols.py` 全部 PASS / 0 FAIL / 0 SKIP。
 - 集成/上板：按用例文档预期判断；出现失败时先确认是否为环境预期（如本机无外网 DNS 导致 dig/curl 超时、非 root 时 firewall 返回 `PERMISSION_DENIED`）。
 

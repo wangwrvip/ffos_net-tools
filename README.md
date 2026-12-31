@@ -42,7 +42,7 @@
 
 ```bash
 make fetch-tools   # 下载解包随包 ss/ethtool（amd64/arm64）到 third_party/tools/v1/linux-<arch>/
-make test          # CGO_ENABLED=0 go test ./...（34 个 Go 测试函数：解析/回退/白名单/argv/超时/截断/API 等）+ node scripts/ui_check.js（有 node 时，65 条断言）
+make test          # CGO_ENABLED=0 go test ./...（45 个 Go 测试函数：解析/回退/白名单/argv/超时/截断/工具判定/进程组/API 等）+ node scripts/ui_check.js（有 node 时，92 条断言）
 make build         # 生成 bin/server 并复制随包 bin/{ss,ethtool}、lib/
 make pack          # 先 build，再打包 dist/com.ffos.net-tools.opkg
 make clean         # 删除 bin、dist、lib、third_party、.tmp
@@ -51,12 +51,12 @@ make build-linux-amd64 / build-linux-arm64   # 隔离目录 build/linux-<arch>/ 
 make pack-linux-amd64  / pack-linux-arm64    # 生成 dist/com.ffos.net-tools-linux-<arch>.opkg
 ```
 
-- 随包 `ss`（iproute2）与 `ethtool` 来自 Ubuntu noble 的 `iproute2`/`ethtool` deb，依赖按 NEEDED 闭包复制、排除系统基础库（libc/libm/libstdc++/libgcc_s/libresolv）；`ss` 最高要求 `GLIBC_2.38`、`ethtool` 要求 `GLIBC_2.34`（板端 glibc 需不低于此）。
+- 随包 `ss`（iproute2）与 `ethtool` 来自 Ubuntu noble 的 `iproute2`/`ethtool` deb，依赖按 NEEDED 闭包复制、排除系统基础库（libc/libm/libstdc++/libgcc_s/libresolv）；`ss` 最高要求 `GLIBC_2.38`、`ethtool` 要求 `GLIBC_2.34`（板端 glibc 需不低于此）。`scripts/fetch-tools.sh` 默认走 HTTPS 镜像（USTC）并用 Ubuntu archive keyring 校验 apt 仓库签名（`TOOLS_MIRROR`/`TOOLS_KEYRING` 可覆盖；不再关闭签名校验）。
 - 本机直接运行服务：`FFOS_APP_PORT=18090 ./bin/server`（前端 `http://127.0.0.1:18090/`）；正式以 root 运行。
 - **须在应用根目录（`bin/server`、`ui/`、`lib/` 所在目录）执行**：服务按相对工作目录加载 `ui/`、随包 `bin/{ss,ethtool}` 与 `lib/`，在其它目录启动会 404 或找不到随包工具。
 - arm64 本机冒烟：`scripts/prepare-sysroot-arm64.sh` 生成 `.tmp/sysroot-arm64/rootfs/`，再 `qemu-aarch64-static -L .tmp/sysroot-arm64/rootfs -E LD_LIBRARY_PATH=build/linux-arm64/lib build/linux-arm64/bin/ss -h`（`bin/server` 为静态二进制可直接 qemu 运行；用户态验证不能替代上板）。
 - 文档自检：`python3 tools/doc_kit/doc_lint.py`；符号校验：`python3 tools/doc_kit/doc_symbols.py`。
-- 测试数量口径：Go 测试函数 34 个（`server/*_test.go`）；TC-NET 用例 17 条（`TC-NET-001～017`，见 `docs/开发文档/详细设计/测试设计/用例/net-tools.md`）；前端自检断言 65 条。
+- 测试数量口径：Go 测试函数 45 个（`server/*_test.go`）；TC-NET 用例 17 条（`TC-NET-001～017`，见 `docs/开发文档/详细设计/测试设计/用例/net-tools.md`）；前端自检断言 92 条。
 
 ## 接口
 
@@ -124,8 +124,10 @@ ffos-app validate .   # 未经本机 ffos-app 实测（CLI 未安装）
 | --- | --- |
 | `validate` 报 `ui/index.html` 缺失 | 静态应用必须有 `ui/index.html` |
 | `validate` 报 `service.command[0]` 不可执行 | 先执行 `make fetch-tools && make build`，并保持 `bin/server` 可执行权限 |
-| `make build` 报缺少 `third_party/tools/.../bin/{ss,ethtool}` | 先执行 `make fetch-tools`（需要网络，可用 `TOOLS_MIRROR` 换源） |
+| `make build` 报缺少 `third_party/tools/.../bin/{ss,ethtool}` | 先执行 `make fetch-tools`（需要网络与 Ubuntu archive keyring，可用 `TOOLS_MIRROR`/`TOOLS_KEYRING` 换源/指定 keyring；默认 HTTPS + 签名校验） |
+| `fetch-tools`/`prepare-sysroot-arm64.sh` 报未找到 Ubuntu archive keyring | 安装 `ubuntu-keyring` 或用 `TOOLS_KEYRING`/`SYSROOT_KEYRING` 指向 `ubuntu-archive-keyring.gpg` |
 | `pack` 报未构建占位脚本/缺少随包工具 | 先执行 `make fetch-tools && make build` |
+| `pack` 报 iframe 应用缺少 `ui/index.html` | 确认 `ui/index.html` 存在（静态应用与 `entry.type=iframe` 应用都必须有前端入口） |
 | `/api/firewall` 返回 `PERMISSION_DENIED` | 读取 iptables 规则需要 root；确认服务以 root 运行（`manifest.json` 已申请 root） |
 | `/api/ports` 进程信息为空 | 非 root 降级或随包 `ss` 缺失；以 root 运行并确认 `bin/ss` 与 `lib/` 正常 |
 | 诊断显示「工具未安装」 | 该工具不在板端默认集合（仅 ip/arp/iptables/ping）；需随包提供或改用其它工具（`ss`/`ethtool` 已随包） |
