@@ -103,23 +103,25 @@ GET /api/diagnose?tool=<id>&target=<ip|域名>&iface=<网口>&port=<端口>&dns=
 1. 启动：定位随包 `bin/ss`、`bin/ethtool`（设置 `LD_LIBRARY_PATH` 指向 `lib/`），不可用时回退系统 `PATH`；`openListener` 监听 `FFOS_APP_SOCKET`（0600）或 `127.0.0.1:$FFOS_APP_PORT`（默认 18090）；`/` 提供 `ui/` 静态资源。**须在应用根目录（`bin/server`、`ui/`、`lib/` 所在目录）执行**，所有相对路径都按该工作目录解析。
 2. 采集：`collectInterfaces`（ip addr + sysfs + ethtool）→ `collectARP`（ip neigh → arp -n 回退）→ `collectRoutes`（ip route v4/v6 + ip rule + table all）→ `collectFirewall`（以 root 运行直接执行 `iptables -S`，服务端不调用 sudo）→ `collectPorts`（`ss -tunapieom --cgroup`，失败降级 `ss -tunapiem`）。
 3. 诊断：校验 tool 白名单 → 校验字段（target/port/iface/dns/url）→ 构造命令参数（禁止 shell 拼接，使用 `exec.CommandContext` 直传 argv；`nc -s`、`dig -b`、`tcping` 用 `ifaceSourceAddr` 解析网口源地址，解析不到时不附加该参数）→ 超时（默认 10s，包级变量，仅单测可覆盖，无环境变量/配置入口）→ 输出截断（raw 上限 64 KiB，保留头尾）→ 解析输出（ping 汇总行/TCP 连接结果等）→ 返回 ok/summary/raw。`tcping` 用 `net.Dial` 直连，若指定网口则绑定该网口地址作为源地址。
-4. 失败恢复：工具缺失返回 HTTP 200 + `ok=false` + `error="工具未安装：<name>"` 与 summary 说明；权限不足时 `/api/firewall` 统一返回 500 `PERMISSION_DENIED` 并提示以 root 运行，`/api/ports` 先降级重试再失败返回 500 `UPSTREAM_ERROR`；超时杀进程并返回 `error="超时"` 与部分输出（raw 含已输出内容）。
+4. 失败恢复：工具缺失返回 HTTP 200 + `ok=false` + `error="工具未安装：<name>"` 与 summary 说明；权限不足时 `/api/firewall` 统一返回 500 `PERMISSION_DENIED` 并提示以 root 运行，`/api/ports` 先降级重试再失败返回 500 `UPSTREAM_ERROR`；超时按进程组终止子进程并返回 `error="超时"` 与部分输出（raw 含已输出内容）；请求方取消返回 `error="已取消"`；并发诊断超过上限（4）返回 429 `BUSY`。
+5. 判定语义：curl 解析 `-w` 的 HTTP 状态码，仅 `-f` 退出码 0 且 2xx/3xx 判成功；mtr 看末跳非 `???` 且丢包 <100%；tracepath/traceroute 需输出 reached 或目标地址所在跳点；arping 解析 `Received N response(s)` / `packets received` 等响应数（N>0 才算通，`not ARPable` 给出明确说明）；nc 需退出码 0 且含成功文案；dig 用 `+noall +comments +answer` 区分 NOERROR（0 或 N 条结果）/ NXDOMAIN / SERVFAIL 等状态。
 
 ## 依赖
 
 - 平台命令：目标板 `ip`、`arp`、`iptables`、`ping`（默认有）；`ss`、`ethtool` 随包提供（amd64/arm64，来自 Ubuntu noble 包，依赖闭包排除 libc/libm/libstdc++/libgcc_s/libresolv）；可选 `arping`、`mtr`、`tracepath`、`traceroute`、`nc`、`dig`、`curl`（缺失时界面提示未安装）。
-- Go 标准库（`go.mod` 仅标准库）；`scripts/fetch-tools.sh` 需要 `apt-get`、`dpkg-deb`、`readelf`（不需要 python3）；`scripts/pack-app.sh` 需要 `python3`。
+- Go 标准库（`go.mod` 仅标准库）；`scripts/fetch-tools.sh` 需要 `apt-get`、`dpkg-deb`、`readelf` 与 Ubuntu archive keyring（默认 HTTPS 镜像 + 签名校验，`TOOLS_MIRROR`/`TOOLS_KEYRING` 可覆盖；不需要 python3）；`scripts/pack-app.sh` 需要 `python3`，静态应用与 `entry.type=iframe` 应用缺 `ui/index.html` 时拒绝打包。
 - 依赖缺失时降级：随包二进制缺失回退系统 PATH；两者都缺时对应接口返回明确错误/降级提示，不崩溃。
-- 本机 arm64 冒烟：`scripts/prepare-sysroot-arm64.sh` 用项目内临时 apt 下载 arm64 libc6/libgcc-s1/gcc-14-base 到 `.tmp/sysroot-arm64/rootfs/`，再在应用根目录执行 `qemu-aarch64-static -L .tmp/sysroot-arm64/rootfs -E LD_LIBRARY_PATH=build/linux-arm64/lib build/linux-arm64/bin/ss -h` 冒烟（仅用户态验证，不能替代上板）。
+- 本机 arm64 冒烟：`scripts/prepare-sysroot-arm64.sh` 用项目内临时 apt（默认 HTTPS + Ubuntu archive keyring 签名校验，`SYSROOT_MIRROR`/`SYSROOT_KEYRING` 可覆盖）下载 arm64 libc6/libgcc-s1/gcc-14-base 到 `.tmp/sysroot-arm64/rootfs/`，再在应用根目录执行 `qemu-aarch64-static -L .tmp/sysroot-arm64/rootfs -E LD_LIBRARY_PATH=build/linux-arm64/lib build/linux-arm64/bin/ss -h` 冒烟（仅用户态验证，不能替代上板）。
 
 ## 测试要点
 
 - 解析测试：`ip -j addr`/`ip -j -s neigh`/`ip route`/`iptables -S`/`ss -tunapieom --cgroup` 的夹具解析；`describeRule` 各动作与否定条件；`skmem` 解析；ping 汇总行与延迟解析；`Iface.Type` 与 `ip -o` 回退解析。
 - 回退测试：`ip neigh` 失败回退 `arp -n`；`ip -j` 失败回退 `ip -o`；随包 `ss`/`ethtool` 缺失回退系统命令；两者皆缺的错误提示。
 - arm64 冒烟：`scripts/prepare-sysroot-arm64.sh` + `qemu-aarch64-static -L` 验证 `bin/server` 启动与 `bin/ss`/`bin/ethtool` 能加载运行。
-- 诊断白名单与参数校验：非法 tool/注入字符/越界端口/不存在的网口被拒绝；每个工具的 argv 构造；网口参数传递（ping -I、arping -I、mtr -I、traceroute -i、nc -s、dig -b、curl --interface、tcping 源地址绑定）；网口源地址解析失败时不附加 `-b`/`-s`；超时、工具缺失、输出截断（`server/diagnose_test.go`）。
+- 诊断白名单与参数校验：非法 tool/注入字符/越界端口/不存在的网口被拒绝；接受 IPv6 字面量（含 `%网口` 作用域），端口为纯数字（拒绝 `+22`）；每个工具的 argv 构造；网口参数传递（ping -I、arping -I、mtr -I、traceroute -i、nc -s、dig -b、curl --interface、tcping 源地址绑定）；网口源地址解析失败时不附加 `-b`/`-s`；各工具 ok 判定语义（curl 状态码、mtr 末跳、tracepath/traceroute 到达、arping 响应数、nc 退出码+文案、dig 状态行）；超时、请求取消、并发上限 429、工具缺失、输出截断边界（`server/diagnose_test.go`、`server/main_test.go`）。
+- 运行时：随包二进制定位与回退、`toolEnv` 的 `LD_LIBRARY_PATH` 合并、子进程组超时终止与 `WaitDelay` 兜底（`server/runtime_test.go`）。
 - API 测试：健康检查、8 个接口的 200/400/500 错误信封（`server/main_test.go`，用 `runToolCmd` 桩输出，不依赖本机真实网络工具）；Unix socket 权限 0600 与回环 TCP 监听（`TestOpenListenerUnixSocket`/`TestOpenListenerTCPLoopback`）；相对路径静态资源。
-- 前端自检：`scripts/ui_check.js`（零依赖 Node DOM 桩，`make test` 有 node 时调用）运行 7 页签渲染、检索/筛选、诊断下拉动态表单、网口详情（含网口类型映射）、刷新按钮、切页签清理详情面板；检查无 `alert/confirm/prompt`、无绝对 API 路径。真实浏览器点击为手工项。
+- 前端自检：`scripts/ui_check.js`（零依赖 Node DOM 桩，`make test` 有 node 时调用，当前 92 条断言）运行 7 页签渲染、网口/端口/防火墙检索与筛选（含「筛选后无匹配规则」与「该链当前没有规则」区分）、诊断下拉动态表单、网口详情（含网口类型映射、`data-iface` 事件委托）、刷新按钮、切页签清理详情面板、`esc` 单引号转义与 `describeRule` 兜底；检查无 `alert/confirm/prompt`、无绝对 API 路径。真实浏览器点击为手工项。
 - 刷新与页签行为：数据页签（概览/网口/ARP/路由/防火墙/端口）每次 `showTab` 重新拉取对应接口并渲染，工具栏另有「刷新」按钮（`refreshTab`）手动重拉；诊断页结果保持手动刷新（「开始诊断」）；切换页签时若离开网口页签会清理网口详情面板（`#iface-detail` 位于 section 外）；筛选/检索仅对内存缓存过滤不再请求。
 
 ## 修改日志
@@ -128,3 +130,4 @@ GET /api/diagnose?tool=<id>&target=<ip|域名>&iface=<网口>&port=<端口>&dns=
 | --- | --- | --- |
 | 2026-12-31 | 0.1.0 | 新建：按原型 demo 与讨论上下文定义模块设计 |
 | 2026-12-31 | 0.1.0 | 对齐实现：dig iface/`-b` 源地址、raw 64 KiB 截断、Iface.type、ip -o 回退、overview/health/错误码/字段表按代码现状重写，补充测试资产与工作目录要求 |
+| 2026-12-31 | 0.1.0 | 代码审核 P2/P3 修复：工具 ok 判定语义、IPv6 目标与端口校验、进程组超时、并发上限 429、脚本 HTTPS+签名校验与 iframe 前端入口校验；测试口径 45 Go 测试 / 92 前端断言 |

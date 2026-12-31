@@ -29,9 +29,9 @@ const TOOLS = [
   {id: 'curl', name: 'curl', desc: 'HTTP(S) 访问测试（可指定网口/连接超时）', ifaceCap: '支持指定网口', fields: ['url', 'iface']}
 ];
 
-// $ 按 id 取元素；esc 做 HTML 转义防止数据注入页面。
+// $ 按 id 取元素；esc 做 HTML 转义防止数据注入页面（含单引号，属性与文本均安全）。
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
 // api 发起 GET 请求并解析 JSON；非 2xx 抛出错误（含服务端错误信封 message）。
 async function api(url) {
@@ -83,9 +83,6 @@ function fmtBytes(v) {
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
   let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return n.toFixed(i ? 1 : 0) + ' ' + u[i];
-}
-function ifaceExt(name) {
-  return ((DATA.interfaces && DATA.interfaces.interfaces) || []).find(x => x.name === name) || {};
 }
 
 // 诊断工具表单项渲染：按工具字段动态生成输入控件（目标/网口/端口/DNS/URL）。
@@ -147,15 +144,6 @@ function routeKind(r) {
     type: type[r.type] || r.type || '-'
   };
 }
-function fwMatch(rule) {
-  // 从 iptables -S 规则文本里提取常用匹配条件（协议/端口/地址/网口），用于表格列展示
-  const f = String(rule || '').split(/\s+/);
-  const get = (flag) => { const i = f.indexOf(flag); return i >= 0 && i + 1 < f.length ? f[i + 1] : ''; };
-  return {
-    proto: get('-p'), dport: get('--dport'), sport: get('--sport'),
-    dst: get('-d'), src: get('-s'), inIface: get('-i'), outIface: get('-o')
-  };
-}
 function fwActionCls(action) {
   const a = String(action || '').toUpperCase();
   if (a === 'ACCEPT') return 'up';
@@ -164,35 +152,40 @@ function fwActionCls(action) {
   return 'dim';
 }
 function describeRule(rule, chain, policy) {
-  // 把一条 iptables -S 规则翻译成易懂的中文描述（供不熟悉 iptables 命令的用户理解）
+  // 前端兜底描述：仅在服务端未提供 r.description 时使用，逻辑与后端 server/collect.go describeRule 保持一致
+  // （-P/-N、-A 链的匹配条件与目标动作；否定条件 ! 由 m[i-1] 判断）。
   // 规则语法：-A <链> [匹配条件...] -j <目标> [-g <跳转链>]
   const f = String(rule || '').split(/\s+/);
   if (f[0] !== '-A') {
-    if (f[0] === '-P') return '链 ' + f[1] + ' 的默认策略：默认' + (f[2] === 'ACCEPT' ? '放行（允许）' : (f[2] === 'DROP' ? '丢弃（拒绝）' : f[2]));
-    if (f[0] === '-N') return '新建自定义链 ' + f[1];
+    if (f[0] === '-P' && f.length >= 3) {
+      const pol = f[2] === 'ACCEPT' ? '放行（允许通过）' : (f[2] === 'DROP' ? '丢弃（静默丢弃，不回复）' : f[2]);
+      return '链 ' + f[1] + ' 的默认策略：默认' + pol + '（' + f[1] + '）';
+    }
+    if (f[0] === '-N' && f.length >= 2) return '新建自定义链 ' + f[1];
     return rule || '';
   }
+  const chainName = f[1] || chain;
   const actionI = (() => { for (let i = 2; i < f.length; i++) { if (f[i] === '-j' || f[i] === '-g') return i; } return -1; })();
   const m = actionI > 0 ? f.slice(2, actionI) : f.slice(2);
   const target = actionI > 0 ? f[actionI + 1] : '';
   const parts = [];
-  // 匹配条件
+  // 匹配条件（与后端 describeMatches 一致：-m 跳过模块名；--ctstate/--state 统一为连接状态）。
   for (let i = 0; i < m.length; i++) {
     const k = m[i], v = m[i + 1];
+    if (k === '-m') { i++; continue; }
+    if (k === '!') continue;
+    const neg = i > 0 && m[i - 1] === '!';
     if (k === '-p') { parts.push('协议 ' + (v === 'tcp' ? 'TCP' : v === 'udp' ? 'UDP' : v === 'icmp' ? 'ICMP' : v)); i++; }
     else if (k === '--dport') { parts.push('目的端口 ' + v); i++; }
     else if (k === '--sport') { parts.push('源端口 ' + v); i++; }
-    else if (k === '-d') { parts.push((m[i - 1] === '!') ? '不是发往 ' + v : '发往 ' + v); i++; }
-    else if (k === '-s') { parts.push((m[i - 1] === '!') ? '源地址不是 ' + v : '源地址 ' + v); i++; }
-    else if (k === '-i') { parts.push((m[i - 1] === '!') ? '不是从网口 ' + v + ' 进入' : '从网口 ' + v + ' 进入'); i++; }
-    else if (k === '-o') { parts.push((m[i - 1] === '!') ? '不是从网口 ' + v + ' 发出' : '从网口 ' + v + ' 发出'); i++; }
-    else if (k === '-m') { i++; } // 模块名，跳过
-    else if (k === '-m' || k === '--ctstate' || k === '--state') { parts.push('连接状态 ' + (m[i + 1] || '')); i++; }
+    else if (k === '-d') { parts.push((neg ? '不是发往 ' : '发往 ') + v); i++; }
+    else if (k === '-s') { parts.push((neg ? '源地址不是 ' : '源地址 ') + v); i++; }
+    else if (k === '-i') { parts.push(neg ? '不是从网口 ' + v + ' 进入' : '从网口 ' + v + ' 进入'); i++; }
+    else if (k === '-o') { parts.push(neg ? '不是从网口 ' + v + ' 发出' : '从网口 ' + v + ' 发出'); i++; }
     else if (k === '--ctstate' || k === '--state') { parts.push('连接状态 ' + v); i++; }
-    else if (k === '!' ) { /* 否定标记，后续条件处理 */ }
   }
   const cond = parts.length ? parts.join('，') : '';
-  // 目标动作
+  // 目标动作（与后端 actionText 一致）。
   let act = '';
   if (target === 'ACCEPT') act = '放行（允许通过）';
   else if (target === 'DROP') act = '丢弃（静默丢弃，不回复）';
@@ -202,13 +195,15 @@ function describeRule(rule, chain, policy) {
   else if (target === 'SNAT') act = '源地址转换';
   else if (target === 'DNAT') act = '目的地址转换';
   else if (target === 'RETURN') act = '结束本链，返回上级链';
+  else if (target === 'MARK') act = '打标记';
+  else if (target === 'QUEUE') act = '送入队列';
   else if (target) act = '跳转到自定义链 ' + target;
-  const chainDesc = chain === 'INPUT' ? '进入本机的流量' : chain === 'FORWARD' ? '经过本机转发的流量' : chain === 'OUTPUT' ? '本机发出的流量' : '自定义链 ' + chain;
+  const chainDesc = chainName === 'INPUT' ? '进入本机的流量' : chainName === 'FORWARD' ? '经过本机转发的流量' : chainName === 'OUTPUT' ? '本机发出的流量' : '自定义链 ' + chainName;
   let out = '';
   if (cond && act) out = '对' + chainDesc + '：' + cond + ' → ' + act;
   else if (cond) out = '对' + chainDesc + '：' + cond;
   else if (act) out = '对' + chainDesc + '：' + act;
-  else out = '链 ' + chain + ' 的规则';
+  else out = '链 ' + chainName + ' 的规则';
   return out;
 }
 function portStateInfo(st) {
@@ -225,7 +220,6 @@ function portStateInfo(st) {
     'FIN-WAIT-2': ['等待关闭2', '收到对端确认，等待对端关闭'],
     'LAST-ACK': ['最后确认', '等待对端对 FIN 的最终确认'],
     UNCONN: ['未连接', 'UDP 无连接，端口已在本地绑定'],
-    'UNCONN': ['未连接', 'UDP 无连接，端口已在本地绑定'],
     UNKNOWN: ['未知', '未知状态']
   };
   return map[st] || [st, '其他状态'];
@@ -246,13 +240,6 @@ function portClass(st) {
   if (st === 'LISTEN' || st === 'ESTAB' || st === 'ESTABLISHED') return 'up';
   if (st === 'TIME-WAIT' || st === 'SYN-SENT' || st === 'SYN-RECV' || st === 'CLOSE-WAIT') return 'warn';
   return 'dim';
-}
-function timerText(t) {
-  // ss -o 的 timer 形如 "keepalive,39min,0" / "timewait,37sec,0"；转成中文说明
-  if (!t) return '-';
-  const f = String(t).split(',');
-  const kind = { keepalive: '保活', timewait: '关闭等待', 'retrans': '重传', 'keepalive': '保活' }[f[0]] || f[0];
-  return kind + (f[1] ? ' ' + f[1] : '');
 }
 function cgroupShort(cg) {
   // CGroup 路径常见形如 /system.slice/xxx.service 或 /user.slice/.../session-3921.scope；
@@ -324,7 +311,7 @@ function renderInterfaces() {
     '<div class="count">显示 ' + es.length + ' / ' + all.length + ' 条 · 点网口名看该网口详情（速率/自协商/驱动/收发统计）</div>' +
     table(['网口','状态','链路','MTU','速率','双工','自协商','驱动','MAC','IP 地址','收/发流量','错误/丢弃'], es.map(i => {
       return [
-        '<a href="javascript:void(0)" onclick="showIface(\'' + esc(i.name) + '\')" style="color:#60a5fa">' + esc(i.name) + '</a>',
+        '<a href="javascript:void(0)" class="iface-link" data-iface="' + esc(i.name) + '" style="color:#60a5fa">' + esc(i.name) + '</a>',
         '<span class="' + (i.state === 'UP' ? 'up' : 'down') + '">' + esc(i.state) + '</span>',
         esc(i.link === 'yes' ? '有链路' : (i.link === 'no' ? '无链路' : '-')),
         i.mtu, esc(i.speedMbps ? i.speedMbps + ' Mbps' : '-'), esc(i.duplex || '-'),
@@ -509,15 +496,19 @@ function renderFirewall() {
   ]) + '</div>';
   let totalRules = 0, matchedRules = 0, matchedChains = 0;
   let body = '';
+  const hasFilter = chainSel !== 'all' || q !== '' || actSel !== 'all';
   all.forEach(c => {
     const rules = c.rules || [];
     totalRules += rules.length;
     if (chainSel !== 'all' && c.name !== chainSel) return;
-    const chainHit = match(c.name + ' ' + (c.policy || ''), q);
-    const qFiltered = rules.filter(r => (actSel === 'all' || (r.action || '无动作') === actSel) &&
-      (chainHit || match([r.rule, r.action, r.description, r.proto, r.dport, r.sport, r.src, r.dst, r.inIface, r.outIface].join(' '), q)));
-    const shown = qFiltered;
-    if ((chainSel !== 'all' || q || actSel !== 'all') && !shown.length && !chainHit) return;
+    // chainHit 仅在搜索词非空时按链名/策略保留整链；空搜索词时不再作为「命中」依据。
+    const chainHit = q !== '' && match(c.name + ' ' + (c.policy || ''), q);
+    const shown = rules.filter(r => (actSel === 'all' || (r.action || '无动作') === actSel) &&
+      (chainHit || match([c.name, r.rule, r.action, r.description, r.proto, r.dport, r.sport, r.src, r.dst, r.inIface, r.outIface].join(' '), q)));
+    // 筛选后无匹配规则：
+    // - 该链本身没有任何规则且未按链名命中 → 原逻辑隐藏该链；
+    // - 该链有规则但筛选后 0 条 → 明确提示「筛选后无匹配规则」而不是「该链当前没有规则」。
+    if (hasFilter && !shown.length && !rules.length && !chainHit) return;
     matchedChains++;
     matchedRules += shown.length;
     const policy = c.policy ? '<span class="tag ' + (c.policy === 'DROP' ? 'down' : 'up') + '">策略 ' + esc(c.policy) + '</span>' : '<span class="tag dim">自定义链</span>';
@@ -533,6 +524,9 @@ function renderFirewall() {
           esc(r.proto || '-'), esc(port), esc(r.src || '-'), esc(r.dst || '-'), esc(iface), '<code>' + esc(r.rule) + '</code>'
         ];
       }));
+    } else if (rules.length) {
+      // 该链有规则，只是被当前筛选条件排除：如实提示，不误导为「该链当前没有规则」。
+      body += '<div class="dim" style="margin:4px 0 10px">筛选后无匹配规则（该链共 ' + rules.length + ' 条规则，当前筛选条件未命中）</div>';
     } else {
       body += '<div class="dim" style="margin:4px 0 10px">无规则（该链当前没有规则' + (c.policy ? '，默认策略 ' + esc(c.policy) + '：' + (c.policy === 'ACCEPT' ? '放行' : '丢弃') : '') + '）</div>';
     }
@@ -560,7 +554,7 @@ function renderPorts() {
   const protos = [...new Set(all.map(p => p.proto))].sort();
   const states = [...new Set(all.map(p => p.state))].sort();
   const es = all.filter(p => (pm === 'all' || p.proto === pm) && (sv === 'all' || p.state === sv) &&
-    match([p.proto, p.state, p.local, p.peer, p.process, state.ports.q, portStateInfo(p.state)[0], portStateInfo(p.state)[1], portProcess(p).name, portProcess(p).pid, parseAddrPort(p.local).port, p.cgroup].join(' '), q));
+    match([p.proto, p.state, p.local, p.peer, p.process, portStateInfo(p.state)[0], portStateInfo(p.state)[1], portProcess(p).name, portProcess(p).pid, parseAddrPort(p.local).port, p.cgroup, p.timer, p.tcpInfo].join(' '), q));
   const opts = '<select onchange="setFilter(\'ports\', \'proto\', this.value)"><option value="all">全部协议</option>' +
     protos.map(x => '<option value="' + esc(x) + '"' + (x === pm ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select>' +
     '<select onchange="setFilter(\'ports\', \'stateVal\', this.value)"><option value="all">全部状态</option>' +
@@ -744,6 +738,14 @@ async function enterDiagnose() {
 // 初始化：绑定导航按钮并显示概览页签（首屏）。
 (function init() {
   document.querySelectorAll('nav button').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
+  // 网口名点击走事件委托（读取 data-iface），避免把网口名拼进内联 onclick 的 JS 字符串导致注入/语法破坏。
+  const ifaceSec = $('interfaces');
+  if (ifaceSec && ifaceSec.addEventListener) {
+    ifaceSec.addEventListener('click', (ev) => {
+      const t = ev && ev.target;
+      if (t && t.dataset && t.dataset.iface !== undefined) showIface(t.dataset.iface);
+    });
+  }
   loadHealth();
   showTab('overview');
 })();

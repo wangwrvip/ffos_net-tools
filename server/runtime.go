@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // errToolMissing 表示所需外部命令（随包二进制与系统 PATH 均）不存在。
@@ -80,7 +82,12 @@ type runnerFunc func(ctx context.Context, name string, args ...string) (string, 
 // runToolCmd 执行外部命令：使用 resolveTool 定位路径，不走 shell（argv 直传防注入）。
 var runToolCmd runnerFunc = defaultRun
 
+// toolWaitDelay 是命令退出后等待残留输出管道关闭的最长时间（避免孙进程持有管道时 cmd.Run 无限阻塞）。
+const toolWaitDelay = 500 * time.Millisecond
+
 // defaultRun 默认的外部命令执行实现。
+// 子进程放入独立进程组（Setpgid）；ctx 取消/超时不仅杀直接子进程，还向整个进程组发 SIGKILL，
+// 并通过 WaitDelay 兜底：若孙进程继承管道导致等待阻塞，最多 500ms 后强制关闭管道返回。
 func defaultRun(ctx context.Context, name string, args ...string) (string, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -89,11 +96,31 @@ func defaultRun(ctx context.Context, name string, args ...string) (string, strin
 	if path == "" {
 		return "", "", errToolMissing
 	}
+	cmd, out, errb := newToolCmd(ctx, path, bundled, args...)
+	err := cmd.Run()
+	return out.String(), errb.String(), err
+}
+
+// newToolCmd 构造执行外部命令的 *exec.Cmd：独立进程组、ctx 取消时杀整个进程组（含孙进程）、
+// WaitDelay 兜底管道阻塞，并设置 stdio 缓冲与环境变量。供 defaultRun 使用（也是测试可观察的构造点）。
+func newToolCmd(ctx context.Context, path string, bundled bool, args ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = toolEnv(bundled)
+	// 独立进程组：ctx 取消时由 Cancel 杀整个组，避免只杀直接子进程而孙进程继续运行/占管道。
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		// 负 pid 表示向进程组发信号；进程组已不存在时忽略 ESRCH。
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		return nil
+	}
+	cmd.WaitDelay = toolWaitDelay
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
-	err := cmd.Run()
-	return out.String(), errb.String(), err
+	return cmd, &out, &errb
 }

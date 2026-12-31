@@ -36,12 +36,19 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOOLS_VERSION="1"
 DEST_DIR="${ROOT_DIR}/third_party/tools/v${TOOLS_VERSION}/linux-${ARCH}"
 WORK_DIR="${ROOT_DIR}/.tmp/tools-fetch/${ARCH}"
-# apt 源：arm64 只能从 ubuntu-ports 取包；amd64 用普通 ubuntu 源。
-default_mirror="http://mirrors.ustc.edu.cn/ubuntu"
+# apt 源：arm64 只能从 ubuntu-ports 取包；amd64 用普通 ubuntu 源；默认 HTTPS（避免明文链路被篡改）。
+default_mirror="https://mirrors.ustc.edu.cn/ubuntu"
 if [ "${ARCH}" = "arm64" ]; then
-  default_mirror="http://mirrors.ustc.edu.cn/ubuntu-ports"
+  default_mirror="https://mirrors.ustc.edu.cn/ubuntu-ports"
 fi
 MIRROR="${TOOLS_MIRROR:-${default_mirror}}"
+
+# Ubuntu 官方 archive keyring：apt 用它对仓库 InRelease/Packages 做签名校验（不启用 AllowUnauthenticated）。
+KEYRING="${TOOLS_KEYRING:-/usr/share/keyrings/ubuntu-archive-keyring.gpg}"
+if [ ! -f "${KEYRING}" ]; then
+  echo "错误：未找到 Ubuntu archive keyring：${KEYRING}（可用 TOOLS_KEYRING 指定；缺少它无法校验仓库签名）" >&2
+  exit 1
+fi
 
 # 系统基础库由目标系统提供（glibc/libm/编译器运行时），不随包分发。
 is_system_baseline() {
@@ -60,30 +67,36 @@ if [ -x "${DEST_DIR}/bin/ss" ] && [ -x "${DEST_DIR}/bin/ethtool" ] && [ -f "${DE
 fi
 
 rm -rf "${WORK_DIR}"
-mkdir -p "${WORK_DIR}/apt/etc/apt" "${WORK_DIR}/apt/var/lib/apt/lists/partial" \
+mkdir -p "${WORK_DIR}/apt/etc/apt/trusted.gpg.d" "${WORK_DIR}/apt/var/lib/apt/lists/partial" \
   "${WORK_DIR}/apt/var/cache/apt/archives/partial" "${WORK_DIR}/apt/var/lib/dpkg" \
   "${WORK_DIR}/extract" "${DEST_DIR}/bin" "${DEST_DIR}/lib"
+: > "${WORK_DIR}/apt/etc/apt/trusted.gpg"
 touch "${WORK_DIR}/apt/var/lib/dpkg/status"
+# 把 Ubuntu archive keyring 复制进临时 apt 目录的 trusted.gpg.d/，让 apt 校验仓库签名。
+cp "${KEYRING}" "${WORK_DIR}/apt/etc/apt/trusted.gpg.d/ubuntu-archive-keyring.gpg"
 
 # 使用项目内临时 apt 目录：不触碰系统 apt 数据库，不要求 root。
 cat > "${WORK_DIR}/apt/etc/apt/sources.list" <<EOF
 deb [arch=${ARCH}] ${MIRROR} noble main universe
 EOF
 
+# 启用签名校验：显式指定临时目录内的 trusted.gpg.d/ 与空主 trusted.gpg（不读系统 keyring），
+# 不设置 AllowInsecureRepositories / AllowUnauthenticated（apt 默认即拒绝未签名/未认证仓库）。
 APT_COMMON=(
   -o "Dir=${WORK_DIR}/apt"
   -o "Dir::Etc::sourcelist=${WORK_DIR}/apt/etc/apt/sources.list"
   -o "Dir::Etc::sourceparts=-"
+  -o "Dir::Etc::trusted=${WORK_DIR}/apt/etc/apt/trusted.gpg"
+  -o "Dir::Etc::trustedparts=${WORK_DIR}/apt/etc/apt/trusted.gpg.d"
   -o "Dir::State::status=${WORK_DIR}/apt/var/lib/dpkg/status"
   -o "APT::Architecture=${ARCH}"
   -o "APT::Architectures=${ARCH}"
-  -o "Acquire::AllowInsecureRepositories=true"
-  -o "APT::Get::AllowUnauthenticated=true"
   -o "Acquire::Languages=none"
 )
 
 echo "更新 ${ARCH} 软件包索引：${MIRROR}"
-apt-get "${APT_COMMON[@]}" update >/dev/null 2>&1 || true
+# 索引更新失败（网络/签名校验失败）必须终止，不得继续用旧索引或未校验数据下载。
+apt-get "${APT_COMMON[@]}" update >/dev/null
 
 echo "下载 ${ARCH} iproute2 与 ethtool 及依赖 deb..."
 apt-get "${APT_COMMON[@]}" install --download-only -y --no-install-recommends iproute2 ethtool >/dev/null
@@ -95,6 +108,7 @@ if [ "${#debs[@]}" -eq 0 ]; then
   exit 1
 fi
 for deb in "${debs[@]}"; do
+  # 额外校验 deb 自身完整性（签名校验在 apt 层完成；这里用 dpkg-deb 解包失败即终止兜底）。
   dpkg-deb -x "${deb}" "${WORK_DIR}/extract"
 done
 
@@ -117,10 +131,7 @@ done
 # 在解包目录中查找共享库真实文件：优先普通文件，其次解析相对符号链接。
 find_real_lib() {
   local soname="$1" candidate target
-  candidate="$(find "${WORK_DIR}/extract/dummy" -type f -name "${soname}" 2>/dev/null | head -1 || true)"
-  if [ -z "${candidate}" ]; then
-    candidate="$(find "${WORK_DIR}/extract/usr/lib" "${WORK_DIR}/extract/lib" -maxdepth 3 -type f -name "${soname}" 2>/dev/null | head -1 || true)"
-  fi
+  candidate="$(find "${WORK_DIR}/extract/usr/lib" "${WORK_DIR}/extract/lib" -maxdepth 3 -type f -name "${soname}" 2>/dev/null | head -1 || true)"
   if [ -z "${candidate}" ]; then
     candidate="$(find "${WORK_DIR}/extract/usr/lib" "${WORK_DIR}/extract/lib" -maxdepth 3 -type l -name "${soname}" 2>/dev/null | head -1 || true)"
     if [ -n "${candidate}" ]; then
